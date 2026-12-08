@@ -1,5 +1,6 @@
 package com.testweave.report;
 
+import com.testweave.check.UrlRedactor;
 import com.testweave.scan.Regression;
 
 import java.util.List;
@@ -9,6 +10,16 @@ import java.util.List;
  * error가 있으면 스캔 자체가 실패한 대상(네트워크 오류 등)이다.
  */
 public record TargetReport(String name, String url, List<Regression> regressions, String error) {
+
+    /**
+     * url 과 error 는 HTML 리포트와 SARIF 에 그대로 찍힌다. 둘 다 여기서 가린다.
+     * 수용 등록부 매칭은 이 값이 아니라 대상의 원래 URL 로 하므로 가려도 판정은 그대로다.
+     */
+    public TargetReport {
+        name = UrlRedactor.redact(name);  // 형식이 틀린 URL 이면 hostOf 가 URL 을 그대로 이름으로 쓴다
+        url = UrlRedactor.redact(url);
+        error = UrlRedactor.redact(error);
+    }
 
     public boolean hasError() {
         return error != null;

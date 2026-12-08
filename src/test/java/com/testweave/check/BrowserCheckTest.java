@@ -70,6 +70,28 @@ class BrowserCheckTest {
         assertEquals("BROWSER", check.type());
     }
 
+    // ---------------------------------------------------- 토큰을 가린 키
+
+    @Test
+    void 점검기가_토큰을_가린_키로_써도_찾는다() throws IOException {
+        // probe.py 는 결과 파일 키의 토큰 값을 가린다(파일이 아티팩트로 나간다)
+        String raw = "https://example.com/?token=abc123";
+        write("{\"generatedAt\":\"" + Instant.now() + "\","
+                + "\"targets\":{\"https://example.com/?token=REDACTED\":"
+                + "[{\"rule\":\"제목 존재\",\"status\":\"PASS\",\"detail\":\"\"}]}}");
+        List<CheckOutcome> os = check.run(new SecurityTarget("예시", raw, "BROWSER"));
+        assertTrue(hasPass(os, "브라우저 점검 대상"), os.toString());
+        assertTrue(hasPass(os, "제목 존재"), os.toString());
+    }
+
+    @Test
+    void 결과_파일에_없다는_문장에도_토큰이_남지_않는다() throws IOException {
+        writeNow("[]");
+        List<CheckOutcome> os = check.run(new SecurityTarget("예시", "https://example.org/?api_key=s3cr3t", "BROWSER"));
+        assertTrue(hasFail(os, "브라우저 점검 대상"), os.toString());
+        assertFalse(os.toString().contains("s3cr3t"), os.toString());
+    }
+
     // ---------------------------------------------------- 결과가 없을 때
 
     @Test

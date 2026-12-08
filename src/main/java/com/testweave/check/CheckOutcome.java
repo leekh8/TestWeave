@@ -5,6 +5,14 @@ import java.util.Set;
 /** 규칙 하나에 대한 점검 결과(불변). 각 SecurityCheck가 여러 개를 반환한다. */
 public record CheckOutcome(String rule, String status, String detail) {
 
+    /**
+     * detail 은 DB, 리포트, SARIF 로 그대로 나간다. 예외 메시지와 리다이렉트 주소가 섞여
+     * 들어오므로 만들 때 한 번 가린다. 점검 모듈마다 가리게 두면 하나는 꼭 빠진다.
+     */
+    public CheckOutcome {
+        detail = UrlRedactor.redact(detail);
+    }
+
     /** HTTP 요청 자체가 실패했다. */
     public static final String RULE_HTTP_CONNECT = "HTTP 연결";
     /** TLS 연결이나 핸드셰이크가 실패했다. */

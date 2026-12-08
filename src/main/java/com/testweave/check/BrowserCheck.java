@@ -105,7 +105,13 @@ public class BrowserCheck implements SecurityCheck {
             return out;
         }
 
-        JsonNode mine = root.path("targets").path(target.getUrl());
+        // 점검기는 결과 파일의 키도 토큰을 가려서 쓴다(파일이 아티팩트로 나간다). 원래 주소로 먼저
+        // 찾고, 없으면 가린 주소로 찾는다. 같은 규칙이 probe.py 의 redact_text 에 있다.
+        JsonNode targets = root.path("targets");
+        JsonNode mine = targets.path(target.getUrl());
+        if (!mine.isArray()) {
+            mine = targets.path(UrlRedactor.redact(target.getUrl()));
+        }
         if (!mine.isArray() || mine.isEmpty()) {
             out.add(CheckOutcome.fail("브라우저 점검 대상",
                     target.getUrl() + " 는 결과 파일에 없다. 점검기 대상 목록을 맞춘다"));

@@ -10,6 +10,11 @@ import java.time.LocalDate;
  */
 public record Acceptance(LocalDate until, String reason, State state, long daysLeft) {
 
+    /** 사유는 리포트와 SARIF 에 그대로 찍힌다. 사유에 붙여 넣은 URL 의 토큰을 가린다. */
+    public Acceptance {
+        reason = com.testweave.check.UrlRedactor.redact(reason);
+    }
+
     public enum State {
         /** 기한 내. 이 행은 미충족 집계에서 빠진다. */
         ACTIVE,

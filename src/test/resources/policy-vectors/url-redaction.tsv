@@ -1,0 +1,23 @@
+# URL 토큰 가리기 공통 표. UrlRedactorTest(Java)와 tools/browser-probe/test_probe.py 가 같이 읽는다.
+# 열: 입력<TAB>기대값. 결과 파일 키를 두 쪽이 같은 모양으로 만들어야 본체가 찾는다.
+https://example.com/a?token=abc123	https://example.com/a?token=REDACTED
+https://example.com/a?x=1&API_KEY=k&y=2	https://example.com/a?x=1&API_KEY=REDACTED&y=2
+https://example.com/?Signature=s%2Bg&sig=zz#frag	https://example.com/?Signature=REDACTED&sig=REDACTED#frag
+https://example.com/cb#access_token=t1&state=9	https://example.com/cb#access_token=REDACTED&state=9
+https://example.com/?password=p&secret=q&key=r	https://example.com/?password=REDACTED&secret=REDACTED&key=REDACTED
+https://example.com/?monkey=1&keyword=2&tokens=3	https://example.com/?monkey=1&keyword=2&tokens=3
+https://example.com/token=1/x	https://example.com/token=1/x
+GET https://example.com/?token=abc failed (timeout)	GET https://example.com/?token=REDACTED failed (timeout)
+https://example.com/?a=1&amp;token=abc	https://example.com/?a=1&amp;token=REDACTED
+https://example.com/?next=https%3A%2F%2Fexample.org%2F%3Ftoken%3Dabc%26x%3D1	https://example.com/?next=https%3A%2F%2Fexample.org%2F%3Ftoken%3DREDACTED%26x%3D1
+https://example.com/?token=&x=1	https://example.com/?token=&x=1
+https://example.com/?token=REDACTED	https://example.com/?token=REDACTED
+https://example.com/	https://example.com/
+https://example.com/?%74oken=enc1	https://example.com/?%74oken=REDACTED
+https://example.com/?%2574oken=enc2	https://example.com/?%2574oken=REDACTED
+https://example.com/?token=one%26two&x=1	https://example.com/?token=REDACTED&x=1
+https://example.com/?a=1;token=semi	https://example.com/?a=1;token=REDACTED
+https://user:pw@example.com/path	https://REDACTED@example.com/path
+see https://alice@example.com/ and https://example.com/a@b	see https://REDACTED@example.com/ and https://example.com/a@b
+https://example.com/?ſig=longs	https://example.com/?ſig=longs
+https://example.com/?token=ab cd	https://example.com/?token=REDACTED

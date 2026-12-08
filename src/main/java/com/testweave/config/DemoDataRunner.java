@@ -1,5 +1,6 @@
 package com.testweave.config;
 
+import com.testweave.check.UrlRedactor;
 import com.testweave.domain.SecurityTarget;
 import com.testweave.repository.SecurityTargetRepository;
 import com.testweave.scan.Regression;
@@ -31,7 +32,7 @@ public class DemoDataRunner implements CommandLineRunner {
         SecurityTarget target = targetRepo.save(
                 new SecurityTarget("example.com", "https://example.com", "HEADER,COOKIE,TLS"));
 
-        System.out.println("\n=== TestWeave 데모 스캔: " + target.getUrl() + " ===");
+        System.out.println("\n=== TestWeave 데모 스캔: " + UrlRedactor.redact(target.getUrl()) + " ===");
         List<Regression> regressions = scanService.scan(target.getId());
         for (Regression r : regressions) {
             System.out.printf("  [%-10s] %-45s %s%n", r.verdict(), r.rule(), r.current());

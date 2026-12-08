@@ -1,0 +1,34 @@
+# 주소 차단 정책 공통 표. SsrfGuardParityTest(Java)와 tools/browser-probe/test_probe.py 가 같이 읽는다.
+# 열: 주소<TAB>기본 정책에서 차단<TAB>사설 허용(allow-private)에서도 차단
+# 공개 주소 예는 문서용 대역(RFC 5737, RFC 3849)을 쓴다. 파이썬 is_private 는 이 대역을 사설로 보지만
+# 본체는 공개로 본다. 그 차이가 이 표의 행으로 고정된다.
+127.0.0.1	true	false
+169.254.169.254	true	true
+10.1.2.3	true	false
+172.16.0.1	true	false
+172.32.0.1	false	false
+192.168.1.1	true	false
+100.64.0.1	true	false
+100.127.255.254	true	false
+100.128.0.1	false	false
+0.0.0.0	true	true
+224.0.0.1	true	true
+192.0.2.10	false	false
+198.51.100.7	false	false
+203.0.113.5	false	false
+::1	true	false
+::	true	true
+fe80::1	true	true
+fd12:3456:789a::1	true	false
+fd00:ec2::254	true	true
+fec0::1	true	false
+ff02::1	true	true
+2001:db8::1	false	false
+64:ff9b::a9fe:a9fe	true	true
+64:ff9b::7f00:1	true	false
+64:ff9b::c000:20a	false	false
+2002:a00:1::	true	false
+2002:c000:20a::	false	false
+::7f00:1	true	false
+::ffff:127.0.0.1	true	false
+::ffff:169.254.169.254	true	true
