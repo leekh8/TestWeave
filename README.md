@@ -17,15 +17,18 @@ TestWeave는 대상별 점검 결과를 저장하고, 매 스캔을 직전 결�
 **구현됨 (MVP 골격):**
 - **점검 대상 관리** — `SecurityTarget`(name/url/checkTypes) 등록·조회 (`GET/POST /api/targets`)
 - **보안 점검 모듈** (`SecurityCheck` 인터페이스 — 새 모듈은 구현체 추가만으로 자동 인식)
-  - `HeaderCheck` — HSTS · CSP · X-Frame-Options · X-Content-Type-Options · Referrer-Policy. **존재만이 아니라 값의 강도까지 검증** — HSTS `max-age≥1년`, X-Frame-Options ∈ {DENY,SAMEORIGIN}, CSP `unsafe-inline`/와일드카드 거부, Referrer-Policy 유효 토큰, X-Content-Type-Options `nosniff`
-  - `CookieCheck` — `Set-Cookie`의 Secure / HttpOnly / SameSite 플래그 (속성 토큰 파싱 — 값 속 문자열 오탐 방지). **`SameSite=None`은 `Secure` 동반 필수**로 검증
-  - `TlsCheck` — HTTPS 사용 여부 · **호스트네임(SAN/CN) 검증** · **협상 프로토콜 버전 검증(TLS 1.2 미만 FAIL)** · 서버 인증서 만료 임박(임계 14일, 규칙명 고정 → PASS→FAIL 회귀 추적)
-  - `SsrfGuard` + `SafeHttpFetcher` — fetch 전에 대상 URL을 검증해 **내부/사설/링크로컬 주소(루프백·10/8·172.16/12·192.168/16·메타데이터 169.254.169.254)를 차단**한다 (스캐너 자체 SSRF 방어). **리다이렉트도 수동 추적하며 매 홉을 재검증** — 공개 URL이 302로 내부 주소로 튀는 우회를 막는다. *잔여: DNS 리바인딩*
+  - `HeaderCheck`: HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy. **존재만이 아니라 값의 강도까지 검증**. HSTS `max-age≥1년`(디렉티브 단위로 파싱, **https 응답에서만 인정**), X-Frame-Options ∈ {DENY,SAMEORIGIN}(값이 다른 헤더가 여럿이면 FAIL), CSP는 디렉티브와 소스 토큰으로 나눠 `'unsafe-inline'`과 와일드카드 스크립트 출처를 거부하고 **`default-src`나 `script-src`가 없으면 FAIL**(frame-ancestors만 있는 CSP는 스크립트를 막지 못한다), Referrer-Policy 유효 토큰, X-Content-Type-Options `nosniff`
+  - `CookieCheck`: `Set-Cookie`의 Secure / HttpOnly / SameSite 플래그 (속성 토큰 파싱. 값 속 문자열 오탐 방지). **`SameSite=None`은 `Secure` 동반 필수**로 검증. SameSite는 브라우저처럼 마지막 값을 쓰고 Strict/Lax/None 외의 값은 FAIL. **리다이렉트 홉의 쿠키도 본다**(302 응답에 세션 쿠키를 싣는 로그인 흐름). 이름이 같은 쿠키가 경로나 도메인만 달리해 여럿이면 규칙명에 `(path=...)`를 붙여 회귀 키가 겹치지 않게 한다
+  - `TlsCheck`: HTTPS 사용 여부, **호스트네임(SAN/CN) 검증**, **협상 프로토콜 버전 검증(TLS 1.2 미만 FAIL)**, 서버 인증서 만료 임박(임계 14일을 날짜가 아니라 시각으로 비교, 규칙명 고정 → PASS→FAIL 회귀 추적). IP 리터럴 대상에는 SNI를 보내지 않는다
+  - `SsrfGuard` + `SafeHttpFetcher`: fetch 전에 대상 URL을 검증해 **내부/사설/링크로컬 주소(루프백, 10/8, 172.16/12, 192.168/16, 100.64/10, IPv6 fc00::/7, 메타데이터 169.254.169.254와 fd00:ec2::254)를 차단**한다 (스캐너 자체 SSRF 방어). IPv6에 IPv4를 실은 형식(NAT64 `64:ff9b::/96`, 6to4, IPv4 호환)은 안의 IPv4로 다시 판정한다. 자격증명(userinfo)이 든 URL은 받지 않는다. **리다이렉트도 수동 추적하며 매 홉을 재검증**. 공개 URL이 302로 내부 주소로 튀는 우회를 막는다. *잔여: DNS 리바인딩*
 - **API 인증(HTTP Basic)** — 대상 등록·스캔 등 모든 엔드포인트를 인증으로 보호(Spring Security). 자격 미지정 시 기동 로그에 임의 비밀번호 출력(하드코딩 없음), 운영은 `SPRING_SECURITY_USER_*` 환경변수 주입. **H2 콘솔은 기본 프로파일에서 off** — `dev` 프로파일에서만 켜지며 그것도 인증 필요
-- **입력 검증** — 대상 등록 시 `url`/`checkTypes` 누락·비-http(s) URL을 저장 전 **400으로 반려**(`@Valid`), 존재하지 않는 대상은 **404** — 5xx로 새지 않음
+- **CSRF**: 브라우저가 보낸 쓰기 요청(`Origin` 또는 `Sec-Fetch-*` 헤더가 있는 POST 등)에는 CSRF 토큰을 요구한다. Basic 자격을 기억한 브라우저가 다른 사이트의 폼으로 스캔을 실행시키는 경로를 막는다. curl 같은 API 클라이언트는 그 헤더를 보내지 않으므로 지금처럼 쓴다
+- **입력 검증**: 대상 등록 시 `url`/`checkTypes` 누락, 비-http(s) URL, 자격증명이 든 URL, **모르는 점검 모듈 이름**(`HEAER` 같은 오타)을 저장 전 **400으로 반려**(`@Valid`), 존재하지 않는 대상은 **404**. 5xx로 새지 않음. 모듈 이름은 대소문자와 공백을 정리해 저장한다
 - **회귀 판정** — 스캔 결과를 직전 baseline과 비교해 `NEW/REGRESSION/FIXED/SAME` 산출 (`POST /api/targets/{id}/scan`)
 - **HTML 리포트** — `REGRESSION` 강조 리포트 (`POST /api/targets/{id}/report`, ci 모드는 `reports/scan-report.html` 파일 생성)
 - **정기 회귀 (GitHub Actions)** — `ci` 프로파일: 서버 없이 스캔→리포트 파일→종료. baseline은 H2 파일 DB를 actions/cache로 실행 간 유지. 매일 06:20 KST 스케줄, `REGRESSION`/스캔 오류 시 워크플로우 실패 → GitHub 기본 알림. `FAIL_ON=fail`로 두면 회귀가 아닌 **상시 FAIL**(신규 대상이 첫날부터 미충족 등)도 빌드 실패로 승격
+  - **스캔 오류**는 예외로 죽은 대상과 **측정 실패 행**(`HTTP 연결`, `TLS 연결`, `SSRF 차단`, 브라우저 결과 부재)이 있는 대상을 함께 센다. 대상이 이틀 연속 죽으면 둘째 날은 연결 실패가 `SAME`이고 `MISSING`도 0이라, 회귀만 보면 초록불이 켜지기 때문이다. 측정 실패는 수용 등록부로도 덮을 수 없다
+  - `testweave.ci.check-types`를 바꾸면 baseline DB에 이미 있는 대상에도 반영된다(대상 id와 이력은 유지). 모듈을 빼면 그 모듈의 규칙은 다음 회차에 `MISSING`으로 한 번 잡힌다. 모르는 모듈 이름이 있으면 그 대상은 스캔 오류가 된다
 - **위험 수용 등록부** - 고칠 수 없는 항목을 사유와 기한을 적어 `exceptions.txt`에 등록하면 기한까지 미충족 집계에서 빠진다. **회귀와 소멸은 수용할 수 없다.** 만료되면 자동으로 미충족 복귀 + 별도 판정. 아래 절 참고
 - **데모 실행** — `demo` 프로파일로 띄우면 샘플 대상을 스캔해 회귀 판정을 콘솔에 출력
 
@@ -84,7 +87,7 @@ REGRESSION=0 MISSING=0 FAIL=4 ERROR=0      REGRESSION=0 MISSING=0 FAIL=0 ERROR=0
 
 | 규칙 | 이유 |
 |---|---|
-| 회귀와 소멸은 수용 불가 | 수용은 "지금 상태를 안다"는 선언인데 회귀는 상태가 바뀐 것이라 전제가 깨진다. 등록해 둬도 "수용 무효"로 표시만 된다 |
+| 회귀와 소멸은 수용 불가 | 수용은 "지금 상태를 안다"는 선언인데 회귀는 상태가 바뀐 것이라 전제가 깨진다. 등록해 둬도 "수용 무효"로 표시만 된다. 측정 실패(연결 실패 등)도 같다 |
 | 기한 필수, 상한 1년 | 무기한 수용은 잊힌 수용과 구별되지 않는다. 먼 날짜는 무기한 우회다 |
 | 사유 필수 | 없으면 기동 실패. 다음 사람이 판단을 이어받을 수 없는 기록은 수용이 아니라 방치다 |
 | 형식 오류는 기동 실패 | 조용히 넘기면 오타 하나로 수용이 사라지거나 엉뚱한 규칙에 붙는다 |
@@ -226,7 +229,11 @@ python tools/browser-probe/probe.py --targets targets.local.txt \
 
 > 🛑 **결과가 없으면 통과가 아니라 미충족이다.**
 > 파일이 없거나, 이 대상이 그 안에 없거나, json 이 낡았거나, 모르는 `status` 가
-> 들어 있으면 전부 FAIL 로 낸다.
+> 들어 있으면 전부 FAIL 로 낸다. 낡음은 시간 단위로 자르지 않고 그대로 비교한다
+> (상한 26시간이면 26시간 1분도 FAIL). 1시간 넘게 미래인 시각도 FAIL 이다.
+>
+> 점검기는 페이지를 열지 못한 대상이 하나라도 있으면 결과 파일에 `페이지 로드` FAIL 을
+> 남기고 종료 코드 3 으로 끝난다.
 >
 > 조용히 비우면 「브라우저 점검을 켰는데 아무 말도 없다」가 되고, 그것은
 > **「문제가 없다」와 구별되지 않는다.** 이 저장소가 같은 모양으로 한 번 죽었다 -
