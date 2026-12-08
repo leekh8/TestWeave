@@ -71,6 +71,9 @@ public class BrowserCheck implements SecurityCheck {
     @Value("${testweave.browser-findings-max-hours:26}")
     private long maxHours;
 
+    /** 점검기와 본체의 시계 차이로 봐 주는 폭. 이보다 미래면 시계가 어긋난 것이다. */
+    private static final Duration FUTURE_SKEW = Duration.ofHours(1);
+
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Override
@@ -147,13 +150,15 @@ public class BrowserCheck implements SecurityCheck {
             return CheckOutcome.fail("브라우저 점검 시각",
                     "generatedAt 을 읽지 못했다: " + generatedAt);
         }
-        long hours = Duration.between(at, Instant.now()).toHours();
-        if (hours > maxHours) {
+        // Duration 끼리 비교한다. toHours() 로 먼저 자르면 상한 26시간에 26시간 59분짜리가 통과한다.
+        Duration age = Duration.between(at, Instant.now());
+        long hours = age.toHours();
+        if (age.compareTo(Duration.ofHours(maxHours)) > 0) {
             return CheckOutcome.fail("브라우저 점검 시각",
                     hours + "시간 전 결과다 (상한 " + maxHours + "시간). 점검기가 안 돌고 있다");
         }
         // 🛑 미래 시각도 막는다. 시계가 어긋나면 영원히 신선해 보인다
-        if (hours < -1) {
+        if (age.isNegative() && age.negated().compareTo(FUTURE_SKEW) > 0) {
             return CheckOutcome.fail("브라우저 점검 시각",
                     "미래 시각이다 (" + generatedAt + "). 점검기 쪽 시계를 본다");
         }

@@ -90,6 +90,9 @@ def resolve_and_check(raw_url: str, allow_private: bool) -> str:
 
 # ---------------------------------------------------------------- 점검
 
+class ProbeLoadError(Exception):
+    """페이지를 열지 못했다. 결과에는 "페이지 로드" FAIL 로 남기고 실행 실패로 센다."""
+
 def ok(rule, detail=""):
     return {"rule": rule, "status": "PASS", "detail": detail}
 
@@ -111,7 +114,9 @@ _DOC_JS = """() => {
   const robots = pick('meta[name="robots"]');
   const cspMeta = pick('meta[http-equiv="Content-Security-Policy" i]');
   return {
-    canonical: canonical ? canonical.getAttribute('href') : null,
+    // .href 는 <base href> 까지 반영해 브라우저가 실제로 푼 절대 주소다. getAttribute 로 읽어
+    // location 기준으로 다시 풀면 <base> 가 있는 문서에서 엉뚱한 주소와 비교하게 된다.
+    canonical: canonical ? (canonical.href || canonical.getAttribute('href')) : null,
     robots: robots ? robots.getAttribute('content') : null,
     cspMeta: cspMeta ? cspMeta.getAttribute('content') : null,
     title: (document.title || '').trim(),
@@ -162,7 +167,9 @@ def probe_one(browser, raw_url: str, allow_private: bool):
         context.close()
         # 여기서 빈 목록을 돌려주면 규칙이 통째로 사라진 모양이 되어 본체가 소멸(MISSING)로
         # 잡는다. 그 판정 자체는 맞지만, 왜 못 쟀는지를 같이 남기는 편이 조치가 빠르다.
-        return [bad("페이지 로드", trim(e))]
+        # 결과 행은 남기되 예외로 올려 보내 실행 실패로도 센다. 행만 남기면 종료 코드가 0 이라
+        # 이 점검기를 부르는 쪽은 "전부 돌았다"로 읽는다.
+        raise ProbeLoadError(trim(e))
 
     status = response.status if response else 0
     outcomes.append(
@@ -310,6 +317,10 @@ def main() -> int:
                     findings[url] = outcomes
                     n_bad = sum(1 for o in outcomes if o["status"] == "FAIL")
                     print("규칙 %d / 미충족 %d" % (len(outcomes), n_bad))
+                except ProbeLoadError as e:
+                    findings[url] = [bad("페이지 로드", str(e))]
+                    failed += 1
+                    print("실패 (페이지 로드: %s)" % trim(e, 120))
                 except Exception as e:
                     # 대상 하나가 죽어도 나머지는 계속한다. 다만 결과에 반드시 남긴다.
                     findings[url] = [bad("점검 실행", trim(e))]

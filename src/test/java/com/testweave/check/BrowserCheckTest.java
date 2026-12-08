@@ -134,6 +134,22 @@ class BrowserCheckTest {
     }
 
     @Test
+    void 상한을_몇십_분_넘긴_것도_미충족() throws IOException {
+        // toHours() 로 자르던 때는 26시간 59분이 26 으로 읽혀 통과했다
+        String stale = Instant.now().minus(26 * 60 + 59, ChronoUnit.MINUTES).toString();
+        write("{\"generatedAt\":\"" + stale + "\",\"targets\":{\"" + URL + "\":[]}}");
+        assertTrue(hasFail(check.run(target()), "브라우저 점검 시각"));
+    }
+
+    @Test
+    void 한_시간을_넘는_미래는_미충족() throws IOException {
+        // -1 시간으로 잘려 통과하던 1시간 59분 미래
+        String future = Instant.now().plus(119, ChronoUnit.MINUTES).toString();
+        write("{\"generatedAt\":\"" + future + "\",\"targets\":{\"" + URL + "\":[]}}");
+        assertTrue(hasFail(check.run(target()), "브라우저 점검 시각"));
+    }
+
+    @Test
     void 몇_시간_밀린_것은_통과() throws IOException {
         String ok = Instant.now().minus(25, ChronoUnit.HOURS).toString();
         write("{\"generatedAt\":\"" + ok + "\",\"targets\":{\"" + URL
