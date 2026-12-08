@@ -10,6 +10,8 @@ import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -60,23 +62,43 @@ public class SafeHttpFetcher {
         this.policy = policy;
     }
 
+    /**
+     * fetch 결과.
+     *
+     * @param finalUrl   리다이렉트를 다 따라간 뒤의 URL. HSTS 는 https 응답에서만 효력이 있어
+     *                   어느 스킴에서 받은 헤더인지 알아야 한다.
+     * @param headers    최종 응답의 헤더
+     * @param setCookies 모든 홉의 Set-Cookie. 로그인이나 세션 발급은 302 응답에 쿠키를 싣는
+     *                   경우가 흔해서, 최종 응답만 보면 그 쿠키가 통째로 안 보인다.
+     */
+    public record Fetched(String finalUrl, HttpHeaders headers, List<String> setCookies) {
+    }
+
     /** 리다이렉트를 SsrfGuard로 검증하며 따라간 최종 응답의 헤더. */
     public HttpHeaders fetchHeaders(String url)
             throws IOException, InterruptedException, SsrfBlockedException {
+        return fetch(url).headers();
+    }
+
+    /** 리다이렉트를 SsrfGuard로 검증하며 따라간다. 홉마다 Set-Cookie 를 모은다. */
+    public Fetched fetch(String url)
+            throws IOException, InterruptedException, SsrfBlockedException {
         String current = url;
+        List<String> cookies = new ArrayList<>();
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             String block = SsrfGuard.blockReason(current, policy.allowPrivate());
             if (block != null) {
                 throw new SsrfBlockedException(block);
             }
             Response res = transport.send(current);
+            cookies.addAll(res.headers().allValues("Set-Cookie"));
             if (res.status() >= 300 && res.status() < 400 && res.location().isPresent()) {
                 // Location은 상대 경로일 수 있으므로 현재 URI 기준으로 절대화 →
                 // 다음 루프에서 SsrfGuard로 재검증한다.
                 current = URI.create(current).resolve(res.location().get()).toString();
                 continue;
             }
-            return res.headers();
+            return new Fetched(current, res.headers(), List.copyOf(cookies));
         }
         throw new SsrfBlockedException("리다이렉트 횟수 초과(" + MAX_REDIRECTS + ")");
     }

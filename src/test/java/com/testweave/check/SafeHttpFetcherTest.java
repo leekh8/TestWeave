@@ -73,4 +73,16 @@ class SafeHttpFetcherTest {
                 () -> fetcher.fetchHeaders(PUBLIC));
         assertTrue(ex.getMessage().contains("리다이렉트"), ex.getMessage());
     }
+
+    @Test
+    void fetch_reportsFinalUrlAndCookiesFromEveryHop() throws Exception {
+        String second = "https://8.8.8.8/";
+        SafeHttpFetcher fetcher = new SafeHttpFetcher(url -> url.equals(PUBLIC)
+                ? new SafeHttpFetcher.Response(302,
+                        HttpHeaders.of(Map.of("Set-Cookie", List.of("a=1")), (x, y) -> true), Optional.of(second))
+                : ok(Map.of("Set-Cookie", List.of("b=2"))));
+        SafeHttpFetcher.Fetched f = fetcher.fetch(PUBLIC);
+        assertEquals(second, f.finalUrl());
+        assertEquals(List.of("a=1", "b=2"), f.setCookies());
+    }
 }

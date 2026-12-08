@@ -3,11 +3,14 @@ package com.testweave.check;
 import com.testweave.domain.SecurityTarget;
 import org.springframework.stereotype.Component;
 
-import java.net.http.HttpHeaders;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Set-Cookie 응답의 보안 플래그(Secure/HttpOnly/SameSite)를 점검한다. */
 @Component
@@ -28,25 +31,31 @@ public class CookieCheck implements SecurityCheck {
     public List<CheckOutcome> run(SecurityTarget target) {
         List<CheckOutcome> outcomes = new ArrayList<>();
         try {
-            // fetcher가 최초 대상과 모든 리다이렉트 홉을 SsrfGuard로 검증한다
-            HttpHeaders headers = fetcher.fetchHeaders(target.getUrl());
-            List<String> cookies = headers.allValues("Set-Cookie");
+            // fetcher가 최초 대상과 모든 리다이렉트 홉을 SsrfGuard로 검증한다.
+            // 쿠키는 모든 홉에서 모은다. 세션 쿠키를 302 응답에 싣는 경우가 흔하다.
+            List<String> cookies = latestPerIdentity(fetcher.fetch(target.getUrl()).setCookies());
             if (cookies.isEmpty()) {
                 outcomes.add(CheckOutcome.pass("쿠키 미설정(점검 불필요)"));
                 return outcomes;
             }
+            Map<String, Long> nameCount = cookies.stream()
+                    .collect(Collectors.groupingBy(CookieCheck::nameOf, Collectors.counting()));
             for (String cookie : cookies) {
-                String name = cookie.split(";", 2)[0].split("=", 2)[0].trim();
+                String name = nameOf(cookie);
+                // 이름이 같은 쿠키가 경로나 도메인만 달리해 여럿이면 규칙 키가 겹쳐 회귀 판정이
+                // 서로의 값을 비교하게 된다. 그때만 경로와 도메인을 이름에 붙인다.
+                // 이름이 하나뿐이면 예전 규칙명 그대로라 기존 baseline 과 이어진다.
+                String label = nameCount.get(name) > 1 ? name + identitySuffix(cookie) : name;
                 Set<String> attrs = attributesOf(cookie);
                 boolean secure = attrs.contains("secure");
-                outcomes.add(flag(name, "Secure", secure));
-                outcomes.add(flag(name, "HttpOnly", attrs.contains("httponly")));
-                outcomes.add(sameSiteOutcome(name, sameSiteValue(cookie), secure));
+                outcomes.add(flag(label, "Secure", secure));
+                outcomes.add(flag(label, "HttpOnly", attrs.contains("httponly")));
+                outcomes.add(sameSiteOutcome(label, sameSiteValue(cookie), secure));
             }
         } catch (SsrfBlockedException e) {
-            outcomes.add(CheckOutcome.fail("SSRF 차단", e.getMessage()));
+            outcomes.add(CheckOutcome.fail(CheckOutcome.RULE_SSRF_BLOCKED, e.getMessage()));
         } catch (Exception ex) {
-            outcomes.add(CheckOutcome.fail("HTTP 연결", target.getUrl() + " 요청 실패: " + ex.getMessage()));
+            outcomes.add(CheckOutcome.fail(CheckOutcome.RULE_HTTP_CONNECT, target.getUrl() + " 요청 실패: " + ex.getMessage()));
         }
         return outcomes;
     }
@@ -75,17 +84,69 @@ public class CookieCheck implements SecurityCheck {
         return present ? CheckOutcome.pass(rule) : CheckOutcome.fail(rule, attr + " 누락");
     }
 
-    /** SameSite 속성 값(소문자)을 반환. 없으면 null. */
+    /**
+     * SameSite 속성 값(소문자)을 반환. 없으면 null.
+     * 같은 속성이 여러 번 나오면 브라우저는 마지막 것을 쓴다(RFC 6265 5.3 절). 첫 것을 읽으면
+     * {@code SameSite=Lax; SameSite=None} 이 Lax 로 통과한다.
+     */
     static String sameSiteValue(String setCookie) {
         String[] parts = setCookie.split(";");
+        String last = null;
         for (int i = 1; i < parts.length; i++) {
             String attr = parts[i].trim();
             int eq = attr.indexOf('=');
             if (eq > 0 && attr.substring(0, eq).trim().equalsIgnoreCase("samesite")) {
-                return attr.substring(eq + 1).trim().toLowerCase();
+                last = attr.substring(eq + 1).trim().toLowerCase(Locale.ROOT);
             }
         }
-        return null;
+        return last;
+    }
+
+    static String nameOf(String setCookie) {
+        return setCookie.split(";", 2)[0].split("=", 2)[0].trim();
+    }
+
+    /** 속성 값(마지막 것). 없으면 빈 문자열. */
+    private static String attributeValue(String setCookie, String attrName) {
+        String[] parts = setCookie.split(";");
+        String last = "";
+        for (int i = 1; i < parts.length; i++) {
+            String attr = parts[i].trim();
+            int eq = attr.indexOf('=');
+            if (eq > 0 && attr.substring(0, eq).trim().equalsIgnoreCase(attrName)) {
+                last = attr.substring(eq + 1).trim();
+            }
+        }
+        return last;
+    }
+
+    /** 브라우저가 같은 쿠키로 보는 기준(이름, 도메인, 경로). */
+    private static String identityOf(String setCookie) {
+        return nameOf(setCookie) + "|" + attributeValue(setCookie, "domain").toLowerCase(Locale.ROOT)
+                + "|" + attributeValue(setCookie, "path");
+    }
+
+    private static String identitySuffix(String setCookie) {
+        String domain = attributeValue(setCookie, "domain");
+        String path = attributeValue(setCookie, "path");
+        StringBuilder sb = new StringBuilder("(");
+        if (!domain.isEmpty()) {
+            sb.append("domain=").append(domain.toLowerCase(Locale.ROOT)).append(", ");
+        }
+        sb.append("path=").append(path.isEmpty() ? "기본" : path).append(")");
+        return sb.toString();
+    }
+
+    /**
+     * 같은 쿠키(이름, 도메인, 경로)가 여러 홉에서 다시 설정되면 브라우저에 남는 것은 마지막 것이다.
+     * 첫 등장 순서는 유지하고 값만 마지막 것으로 둔다.
+     */
+    static List<String> latestPerIdentity(List<String> setCookies) {
+        Map<String, String> byIdentity = new LinkedHashMap<>();
+        for (String c : setCookies) {
+            byIdentity.put(identityOf(c), c);
+        }
+        return new ArrayList<>(byIdentity.values());
     }
 
     /**
@@ -97,9 +158,15 @@ public class CookieCheck implements SecurityCheck {
         if (sameSite == null) {
             return CheckOutcome.fail(rule, "SameSite 누락");
         }
+        if (!VALID_SAMESITE.contains(sameSite)) {
+            // 모르는 값은 브라우저가 무시한다. 누락과 같다.
+            return CheckOutcome.fail(rule, "유효하지 않은 SameSite 값: " + sameSite);
+        }
         if (sameSite.equals("none") && !secure) {
             return CheckOutcome.fail(rule, "SameSite=None 인데 Secure 없음");
         }
         return CheckOutcome.pass(rule);
     }
+
+    private static final Set<String> VALID_SAMESITE = Set.of("strict", "lax", "none");
 }

@@ -2,6 +2,13 @@ package com.testweave.check;
 
 import org.junit.jupiter.api.Test;
 
+import com.testweave.domain.SecurityTarget;
+
+import java.net.http.HttpHeaders;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,5 +68,58 @@ class CookieCheckTest {
         assertEquals("FAIL", CookieCheck.sameSiteOutcome("sid", null, true).status());
         assertEquals("PASS", CookieCheck.sameSiteOutcome("sid", "strict", false).status());
         assertEquals("PASS", CookieCheck.sameSiteOutcome("sid", "lax", false).status());
+    }
+
+    @Test
+    void sameSite_lastValueWins_andUnknownValueFails() {
+        // 브라우저는 마지막 속성을 쓴다. 첫 것을 읽으면 Secure 없는 None 이 Lax 로 통과했다
+        String last = CookieCheck.sameSiteValue("sid=1; HttpOnly; SameSite=Lax; SameSite=None");
+        assertEquals("none", last);
+        assertEquals("FAIL", CookieCheck.sameSiteOutcome("sid", last, false).status());
+        assertEquals("FAIL", CookieCheck.sameSiteOutcome("sid", "bogus", true).status());
+    }
+
+    private static CookieCheck checkWithHops(Map<String, SafeHttpFetcher.Response> byUrl) {
+        return new CookieCheck(new SafeHttpFetcher(byUrl::get));
+    }
+
+    private static SafeHttpFetcher.Response resp(int status, String location, String... cookies) {
+        Map<String, List<String>> h = cookies.length == 0 ? Map.of() : Map.of("Set-Cookie", List.of(cookies));
+        return new SafeHttpFetcher.Response(status, HttpHeaders.of(h, (a, b) -> true),
+                Optional.ofNullable(location));
+    }
+
+    @Test
+    void cookieSetOnRedirectHop_isChecked() {
+        // 302 에 세션 쿠키를 싣고 최종 200 에는 쿠키가 없는 흔한 로그인 흐름
+        CookieCheck check = checkWithHops(Map.of(
+                "https://93.184.216.34/", resp(302, "https://93.184.216.34/home", "sid=1; Path=/"),
+                "https://93.184.216.34/home", resp(200, null)));
+        List<CheckOutcome> os = check.run(new SecurityTarget("t", "https://93.184.216.34/", "COOKIE"));
+        assertTrue(os.stream().anyMatch(o -> o.rule().equals("쿠키 sid Secure 플래그") && o.status().equals("FAIL")),
+                os.toString());
+        assertFalse(os.stream().anyMatch(o -> o.rule().startsWith("쿠키 미설정")), os.toString());
+    }
+
+    @Test
+    void sameNameCookiesOnDifferentPaths_getDistinctRules() {
+        CookieCheck check = checkWithHops(Map.of("https://93.184.216.34/", resp(200, null,
+                "sid=1; Path=/admin; HttpOnly; SameSite=Strict",
+                "sid=2; Path=/; Secure; HttpOnly; SameSite=Strict")));
+        List<String> rules = check.run(new SecurityTarget("t", "https://93.184.216.34/", "COOKIE"))
+                .stream().map(CheckOutcome::rule).toList();
+        assertTrue(rules.contains("쿠키 sid(path=/admin) Secure 플래그"), rules.toString());
+        assertTrue(rules.contains("쿠키 sid(path=/) Secure 플래그"), rules.toString());
+        assertEquals(rules.size(), new java.util.HashSet<>(rules).size(), "규칙 키가 겹치면 안 된다");
+    }
+
+    @Test
+    void sameCookieResetOnLaterHop_lastWriteWins() {
+        CookieCheck check = checkWithHops(Map.of(
+                "https://93.184.216.34/", resp(302, "/next", "sid=1; Path=/"),
+                "https://93.184.216.34/next", resp(200, null, "sid=2; Path=/; Secure; HttpOnly; SameSite=Lax")));
+        List<CheckOutcome> os = check.run(new SecurityTarget("t", "https://93.184.216.34/", "COOKIE"));
+        assertEquals(3, os.size(), os.toString());
+        assertTrue(os.stream().allMatch(o -> o.status().equals("PASS")), os.toString());
     }
 }

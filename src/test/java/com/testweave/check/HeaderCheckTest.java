@@ -2,7 +2,15 @@ package com.testweave.check;
 
 import org.junit.jupiter.api.Test;
 
+import com.testweave.domain.SecurityTarget;
+
+import java.net.http.HttpHeaders;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,5 +72,64 @@ class HeaderCheckTest {
         assertNull(HeaderCheck.headerWeakness("Referrer-Policy", "strict-origin-when-cross-origin"));
         assertNull(HeaderCheck.headerWeakness("Referrer-Policy", "no-referrer, strict-origin")); // 목록 중 유효
         assertNotNull(HeaderCheck.headerWeakness("Referrer-Policy", "banana"));
+    }
+
+    @Test
+    void hsts_parsesDirectivesNotSubstrings() {
+        assertFalse(HeaderCheck.hstsEnabled("x-max-age=31536000"), "다른 디렉티브 이름");
+        assertFalse(HeaderCheck.hstsEnabled("max-age=31536000junk"), "숫자 뒤 쓰레기");
+        assertFalse(HeaderCheck.hstsEnabled("max-age=0000000000000000000"), "앞자리 0 은 크기가 아니다");
+        assertFalse(HeaderCheck.hstsEnabled("max-age=31536000; max-age=31536000"), "중복 디렉티브는 무효");
+        assertTrue(HeaderCheck.hstsEnabled("max-age=\"31536000\"; includeSubDomains"), "따옴표 값 허용");
+        assertTrue(HeaderCheck.hstsEnabled("MAX-AGE=31536000"));
+    }
+
+    @Test
+    void csp_tokenizesSources() {
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", ""), "빈 CSP");
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "unknown-directive value"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "default-src\t*"), "탭으로 띄운 와일드카드");
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "default-src 'self'; script-src *"));
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "default-src https://unsafe-inline.example"), "호스트 이름 속 문자열은 토큰이 아니다");
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "frame-ancestors 'none'"),
+                "스크립트 제한이 없는 CSP");
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'self'; object-src 'none'"));
+    }
+
+    /** 리다이렉트 없이 200 과 주어진 헤더를 돌려준다. 최종 URL 은 대상 URL 그대로다. */
+    private static HeaderCheck checkReturning(Map<String, List<String>> headers) {
+        return new HeaderCheck(new SafeHttpFetcher(url -> new SafeHttpFetcher.Response(200,
+                HttpHeaders.of(headers, (a, b) -> true), Optional.empty())));
+    }
+
+    private static final Map<String, List<String>> STRONG = Map.of(
+            "Strict-Transport-Security", List.of("max-age=31536000"),
+            "Content-Security-Policy", List.of("default-src 'self'"),
+            "X-Frame-Options", List.of("DENY"),
+            "X-Content-Type-Options", List.of("nosniff"),
+            "Referrer-Policy", List.of("no-referrer"));
+
+    private static String statusOf(List<CheckOutcome> os, String rule) {
+        return os.stream().filter(o -> o.rule().equals(rule)).findFirst().orElseThrow().status();
+    }
+
+    @Test
+    void hsts_onPlainHttpResponse_fails() {
+        List<CheckOutcome> os = checkReturning(STRONG)
+                .run(new SecurityTarget("t", "http://93.184.216.34/", "HEADER"));
+        assertEquals("FAIL", statusOf(os, "HSTS 적용"), "평문 응답의 HSTS 는 브라우저가 무시한다");
+        List<CheckOutcome> tls = checkReturning(STRONG)
+                .run(new SecurityTarget("t", "https://93.184.216.34/", "HEADER"));
+        assertEquals("PASS", statusOf(tls, "HSTS 적용"));
+    }
+
+    @Test
+    void conflictingFrameOptions_fails() {
+        Map<String, List<String>> h = new java.util.HashMap<>(STRONG);
+        h.put("X-Frame-Options", List.of("DENY", "SAMEORIGIN"));
+        List<CheckOutcome> os = checkReturning(h)
+                .run(new SecurityTarget("t", "https://93.184.216.34/", "HEADER"));
+        assertEquals("FAIL", statusOf(os, "클릭재킹 방어(X-Frame-Options)"));
     }
 }
