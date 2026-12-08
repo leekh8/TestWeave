@@ -76,7 +76,8 @@ public class ScanService {
                 String k = key(check.type(), o.rule());
                 seen.add(k);
                 String prev = baseline.get(k);
-                regressions.add(new Regression(check.type(), o.rule(), prev, o.status(), verdict(prev, o.status())));
+                regressions.add(new Regression(check.type(), o.rule(), prev, o.status(), verdict(prev, o.status()))
+                        .withDetail(o.detail()));
             }
         }
 

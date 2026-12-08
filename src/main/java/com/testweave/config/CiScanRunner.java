@@ -2,7 +2,9 @@ package com.testweave.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.testweave.domain.SecurityTarget;
+import com.testweave.check.UrlRedactor;
 import com.testweave.report.ReportService;
+import com.testweave.report.SarifReport;
 import com.testweave.report.TargetReport;
 import com.testweave.repository.SecurityTargetRepository;
 import com.testweave.scan.AcceptanceRegistry;
@@ -126,6 +128,7 @@ public class CiScanRunner implements CommandLineRunner {
         summary.put("dueSoon", dueSoon);
         Files.writeString(dir.resolve("summary.json"),
                 new ObjectMapper().writeValueAsString(summary), StandardCharsets.UTF_8);
+        writeSarif(dir, reports);
 
         System.out.printf("%n=== TestWeave CI 스캔 완료: 대상 %d / 규칙 %d ===%n", urls.size(), totalRules);
         System.out.printf("  REGRESSION=%d  MISSING=%d  FIXED=%d  FAIL=%d  ERROR=%d%n",
@@ -174,8 +177,49 @@ public class CiScanRunner implements CommandLineRunner {
         }
         System.out.printf("  [주의] 이번 회차에 쓰이지 않은 수용 %d건 (정리 대상)%n", unused.size());
         for (AcceptanceRegistry.Entry e : unused) {
-            System.out.printf("    - %s / %s / %s%n", e.url(), e.checkType(), e.rule());
+            System.out.printf("    - %s / %s / %s%n", UrlRedactor.redact(e.url()), e.checkType(), e.rule());
         }
+    }
+
+    /**
+     * Security 탭용 SARIF. 게이트는 summary.json 을 본다. SARIF 는 보여 주는 통로라 여기서 실패해도
+     * 실행을 멈추지 않는다. 멈추면 bootRun 이 실패로 끝나 뒤의 게이트 단계가 건너뛰어지고, 판정이
+     * 게이트가 아니라 SARIF 쓰기 오류로 바뀐다. 임시 파일에 쓰고 옮겨서 반쯤 쓴 파일을 남기지 않는다.
+     */
+    private void writeSarif(Path dir, List<TargetReport> reports) {
+        Path target = dir.resolve(SARIF_FILE);
+        Path tmp = dir.resolve(SARIF_FILE + ".tmp");
+        try {
+            Files.writeString(tmp, new ObjectMapper().writerWithDefaultPrettyPrinter()
+                            .writeValueAsString(SarifReport.build(reports, toolVersion(), sarifArtifactUri)),
+                    StandardCharsets.UTF_8);
+            Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            System.out.println("  SARIF: " + target.toAbsolutePath());
+        } catch (Exception e) {
+            System.err.println("SARIF 기록 실패 (게이트와 무관): " + e);
+            try {
+                Files.deleteIfExists(tmp);
+                Files.deleteIfExists(target);  // 지난 회차 파일을 이번 결과로 올리지 않게
+            } catch (IOException ignored) {
+                // 지울 수도 없으면 남겨 둔다. 업로드 단계는 continue-on-error 다
+            }
+        }
+    }
+
+    /**
+     * SARIF 위치에 쓸 저장소 상대 경로. GitHub 는 위치가 저장소 파일이기를 기대하고, 업로드 액션은
+     * 결과 URI 를 체크아웃 경로(file:)에 맞춰 다루므로 https URL 을 넣으면 스킴이 어긋난다.
+     * 대상 URL 은 메시지와 logicalLocations 에 둔다. 기본값은 이 스캔을 돌리는 워크플로 파일이다.
+     */
+    @Value("${testweave.ci.sarif-artifact-uri:.github/workflows/security-scan.yml}")
+    private String sarifArtifactUri;
+
+    /** SARIF 결과 파일 이름. 워크플로의 upload-sarif 단계가 이 경로를 올린다. */
+    static final String SARIF_FILE = "testweave.sarif";
+
+    private static String toolVersion() {
+        String v = CiScanRunner.class.getPackage().getImplementationVersion();
+        return v != null ? v : "dev";
     }
 
     /** 대상 목록. 파일이 있으면 파일, 없으면 properties. */
@@ -285,12 +329,13 @@ public class CiScanRunner implements CommandLineRunner {
                         expired, fixed, errors);
     }
 
+    /** 표시용 호스트. 못 읽으면 URL 을 쓰되 토큰과 userinfo 는 가린다. */
     private static String hostOf(String url) {
         try {
             String host = URI.create(url).getHost();
-            return host != null ? host : url;
+            return host != null ? host : UrlRedactor.redact(url);
         } catch (Exception e) {
-            return url;
+            return UrlRedactor.redact(url);
         }
     }
 }

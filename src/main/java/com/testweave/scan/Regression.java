@@ -17,14 +17,24 @@ public record Regression(
         String previous,   // 직전 상태 (없으면 null)
         String current,    // 이번 상태
         String verdict,
-        Acceptance acceptance) {
+        Acceptance acceptance,
+        String detail) {  // 이번 측정의 근거 문장. SARIF 메시지에 쓴다. 소멸 행은 null
+
+    public Regression(String checkType, String rule, String previous, String current, String verdict,
+                      Acceptance acceptance) {
+        this(checkType, rule, previous, current, verdict, acceptance, null);
+    }
 
     public Regression(String checkType, String rule, String previous, String current, String verdict) {
-        this(checkType, rule, previous, current, verdict, null);
+        this(checkType, rule, previous, current, verdict, null, null);
     }
 
     public Regression withAcceptance(Acceptance a) {
-        return new Regression(checkType, rule, previous, current, verdict, a);
+        return new Regression(checkType, rule, previous, current, verdict, a, detail);
+    }
+
+    public Regression withDetail(String d) {
+        return new Regression(checkType, rule, previous, current, verdict, acceptance, d);
     }
 
     /** 기한 내 수용. 이 행만 미충족 집계에서 빠진다. */
