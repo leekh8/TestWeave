@@ -1,6 +1,7 @@
 package com.testweave.check;
 
 import com.testweave.domain.SecurityTarget;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import javax.net.ssl.SNIHostName;
@@ -25,9 +26,17 @@ public class TlsCheck implements SecurityCheck {
     private static final int READ_TIMEOUT_MS = 10000;
 
     private final ScanPolicy policy;
+    private final SSLSocketFactory socketFactory;
 
+    @Autowired
     public TlsCheck(ScanPolicy policy) {
+        this(policy, (SSLSocketFactory) SSLSocketFactory.getDefault());
+    }
+
+    /** 테스트용. 자체서명 인증서를 신뢰하는 팩토리로 로컬 TLS 서버와 실제 핸드셰이크를 한다. */
+    TlsCheck(ScanPolicy policy, SSLSocketFactory socketFactory) {
         this.policy = policy;
+        this.socketFactory = socketFactory;
     }
 
     @Override
@@ -51,7 +60,7 @@ public class TlsCheck implements SecurityCheck {
             }
             int port = uri.getPort() == -1 ? 443 : uri.getPort();
             String host = hostForConnect(uri.getHost());
-            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            SSLSocketFactory factory = socketFactory;
             // unconnected 소켓 → connect(timeout): createSocket(host,port)는 TCP connect에
             // 타임아웃이 없어 방화벽 drop 호스트에서 무한 대기한다.
             try (SSLSocket socket = (SSLSocket) factory.createSocket()) {
