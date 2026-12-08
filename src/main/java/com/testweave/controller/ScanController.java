@@ -45,8 +45,10 @@ public class ScanController {
     @PostMapping
     public SecurityTarget register(@Valid @RequestBody TargetRequest req) {
         validateUrl(req.url());
+        // 모르는 모듈 이름은 저장 전에 400. 저장해 두면 스캔이 그 모듈을 한 번도 안 돈다.
+        String checkTypes = scanService.normalizeCheckTypes(req.checkTypes());
         String name = (req.name() == null || req.name().isBlank()) ? hostOf(req.url()) : req.name().trim();
-        return targetRepo.save(new SecurityTarget(name, req.url().trim(), req.checkTypes().trim()));
+        return targetRepo.save(new SecurityTarget(name, req.url().trim(), checkTypes));
     }
 
     /** 등록 단계에서 스킴/형식이 잘못된 URL을 거른다(내부주소 차단은 스캔 시 SsrfGuard가 수행). */
@@ -56,6 +58,10 @@ public class ScanController {
             uri = URI.create(url.trim());
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("잘못된 URL 형식: " + url);
+        }
+        if (uri.getRawUserInfo() != null) {
+            // 자격증명이 든 URL은 DB, 리포트, 로그에 그대로 남는다. 응답에도 URL을 되돌려주지 않는다.
+            throw new IllegalArgumentException("URL에 자격증명(userinfo)을 넣을 수 없습니다");
         }
         String scheme = uri.getScheme();
         if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
