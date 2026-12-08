@@ -50,6 +50,25 @@ public class ScanResult {
         this.checkType = checkType;
         this.rule = rule;
         this.status = status;
-        this.detail = detail;
+        this.detail = clip(detail);
+    }
+
+    /** detail 컬럼 길이. 바꾸면 위 {@code @Column(length)} 와 같이 바꾼다. */
+    public static final int DETAIL_MAX = 500;
+
+    /**
+     * 컬럼 길이에 맞춰 자른다. detail 에는 원격 응답 값(긴 CSP 등)이 그대로 들어가는데,
+     * 500자를 넘으면 INSERT 가 실패해 그 대상의 스캔 전체가 롤백되고 결과가 오류 한 줄로 바뀐다.
+     * 규칙명(rule)은 자르지 않는다. 자르면 서로 다른 규칙이 같은 키로 합쳐진다.
+     */
+    static String clip(String detail) {
+        if (detail == null || detail.length() <= DETAIL_MAX) {
+            return detail;
+        }
+        return detail.substring(0, DETAIL_MAX - 3) + "...";
+    }
+
+    public void setDetail(String detail) {
+        this.detail = clip(detail);
     }
 }

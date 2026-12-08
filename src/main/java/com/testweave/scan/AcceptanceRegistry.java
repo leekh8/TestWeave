@@ -163,7 +163,8 @@ public class AcceptanceRegistry {
         if (e == null) {
             return null;
         }
-        if ("REGRESSION".equals(r.verdict()) || "MISSING".equals(r.verdict())) {
+        if ("REGRESSION".equals(r.verdict()) || "MISSING".equals(r.verdict()) || r.measurementError()) {
+            // 측정 실패(연결 실패 등)도 같다. 재지 못한 것은 상태를 아는 것이 아니다.
             // 등록부에 있어도 적용하지 않는다. 있다는 사실 자체는 보여준다.
             // 수용해 둔 항목이 회귀했다는 것은 수용 판단의 근거가 바뀌었다는 뜻이다.
             used.add(e.key());

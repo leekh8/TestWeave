@@ -173,4 +173,39 @@ class ScanServiceMissingTest {
         assertEquals("NEW", got.get(0).verdict());
         assertTrue(got.stream().noneMatch(r -> "MISSING".equals(r.verdict())));
     }
+
+    @Test
+    void 이틀째_죽어_있어도_측정_실패로_잡힌다() {
+        // 둘째 날은 연결 실패가 SAME 이고 MISSING 도 0 이다. 회귀만 보면 초록불이 켜졌다
+        SecurityTarget t = seedTarget();
+        seedBaseline(t, CheckOutcome.RULE_HTTP_CONNECT, "FAIL");
+        SecurityCheck dead = new StubCheck("HEADER",
+                List.of(CheckOutcome.fail(CheckOutcome.RULE_HTTP_CONNECT, "요청 실패")));
+
+        List<Regression> got = service(dead).scan(t.getId());
+
+        assertEquals(1, got.size());
+        assertEquals("SAME", got.get(0).verdict());
+        assertTrue(got.get(0).measurementError());
+        assertTrue(new com.testweave.report.TargetReport("t", t.getUrl(), got, null).scanFailed(),
+                "게이트의 오류 집계가 이 대상을 세야 한다");
+    }
+
+    @Test
+    void 모르는_점검_모듈은_조용히_건너뛰지_않는다() {
+        SecurityTarget t = targetRepo.save(new SecurityTarget("t", "https://example.com", "HEADER,TSL"));
+        SecurityCheck header = new StubCheck("HEADER", List.of(CheckOutcome.pass("HSTS 적용")));
+        IllegalArgumentException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class, () -> service(header).scan(t.getId()));
+        assertTrue(ex.getMessage().contains("TSL"), ex.getMessage());
+    }
+
+    @Test
+    void 점검_모듈_이름은_대소문자와_공백을_정리한다() {
+        SecurityCheck header = new StubCheck("HEADER", List.of());
+        SecurityCheck tls = new StubCheck("TLS", List.of());
+        assertEquals("HEADER,TLS", service(header, tls).normalizeCheckTypes(" header , TLS,header "));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> service(header).normalizeCheckTypes(" , "));
+    }
 }

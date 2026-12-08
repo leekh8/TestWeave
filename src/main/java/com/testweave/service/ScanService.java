@@ -17,10 +17,13 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -49,20 +52,23 @@ public class ScanService {
         SecurityTarget target = targetRepo.findById(targetId)
                 .orElseThrow(() -> new TargetNotFoundException(targetId));
 
+        // 모듈 목록부터 확정한다. 모르는 이름을 건너뛰면 결과 0건인 스캔이 "이상 없음"으로 끝난다.
+        List<SecurityCheck> selected = resolveChecks(target.getCheckTypes());
+
+        // 이력은 한 번만 읽고 baseline 과 직전 회차 키를 같은 목록에서 만든다. 따로 읽으면
+        // 그 사이 다른 스캔이 커밋됐을 때 두 값이 서로 다른 회차를 가리킨다.
+        List<ScanResult> history = resultRepo.findByTargetIdOrderByScannedAtDescIdDesc(targetId);
+
         // 직전 스캔의 (checkType,rule)별 상태 = baseline (새 결과 저장 전에 먼저 읽는다)
-        Map<String, String> baseline = latestStatusByKey(targetId);
+        Map<String, String> baseline = latestStatusByKey(history);
 
         // 직전 회차에 어떤 규칙이 있었는지. 소멸 판정의 기준이 된다.
-        Set<String> previousKeys = keysOfLastScan(targetId);
+        Set<String> previousKeys = keysOfLastScan(history);
 
         String scanId = UUID.randomUUID().toString();
         List<Regression> regressions = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        for (String rawType : target.getCheckTypes().split(",")) {
-            SecurityCheck check = checks.get(rawType.trim());
-            if (check == null) {
-                continue; // 알 수 없는 모듈은 건너뜀
-            }
+        for (SecurityCheck check : selected) {
             for (CheckOutcome o : check.run(target)) {
                 ScanResult row = new ScanResult(target, check.type(), o.rule(), o.status(), o.detail());
                 row.setScanId(scanId);
@@ -134,10 +140,14 @@ public class ScanService {
      * 직전 회차에 실제로 측정된 규칙 키. scanId가 없는 옛 행은 회차를 알 수 없으므로 뺀다.
      */
     Set<String> keysOfLastScan(Long targetId) {
+        return keysOfLastScan(resultRepo.findByTargetIdOrderByScannedAtDescIdDesc(targetId));
+    }
+
+    private static Set<String> keysOfLastScan(List<ScanResult> history) {
         String lastScanId = null;
         Set<String> keys = new HashSet<>();
         // 최신순 정렬이므로 첫 행의 scanId가 직전 회차다.
-        for (ScanResult r : resultRepo.findByTargetIdOrderByScannedAtDescIdDesc(targetId)) {
+        for (ScanResult r : history) {
             if (r.getScanId() == null) {
                 continue;
             }
@@ -152,12 +162,59 @@ public class ScanService {
     }
 
     Map<String, String> latestStatusByKey(Long targetId) {
+        return latestStatusByKey(resultRepo.findByTargetIdOrderByScannedAtDescIdDesc(targetId));
+    }
+
+    private static Map<String, String> latestStatusByKey(List<ScanResult> history) {
         Map<String, String> latest = new HashMap<>();
         // 최신순(동시각이면 id 내림차순) 정렬이므로 각 키의 첫 등장(=가장 최근) 상태만 취한다
-        for (ScanResult r : resultRepo.findByTargetIdOrderByScannedAtDescIdDesc(targetId)) {
+        for (ScanResult r : history) {
             latest.putIfAbsent(key(r.getCheckType(), r.getRule()), r.getStatus());
         }
         return latest;
+    }
+
+    /** 등록된 모듈 이름. */
+    public Set<String> knownCheckTypes() {
+        return new TreeSet<>(checks.keySet());
+    }
+
+    /**
+     * 콤마 구분 모듈 목록을 정규화한다(공백 제거, 대문자, 중복 제거, 순서 유지).
+     * 모르는 이름이 있거나 남는 것이 없으면 IllegalArgumentException.
+     *
+     * <p>예전에는 모르는 이름을 조용히 건너뛰었다. {@code header} 나 {@code TSL} 처럼 오타가
+     * 나면 그 모듈은 한 번도 안 돌고, 전부 틀리면 결과 0건으로 FAIL 0, ERROR 0 이 나왔다.
+     */
+    public String normalizeCheckTypes(String raw) {
+        return resolveChecks(raw).stream().map(SecurityCheck::type).collect(Collectors.joining(","));
+    }
+
+    private List<SecurityCheck> resolveChecks(String raw) {
+        Set<String> names = new LinkedHashSet<>();
+        for (String t : (raw == null ? "" : raw).split(",")) {
+            String name = t.trim().toUpperCase(Locale.ROOT);
+            if (!name.isEmpty()) {
+                names.add(name);
+            }
+        }
+        if (names.isEmpty()) {
+            throw new IllegalArgumentException("점검 모듈이 비어 있습니다. 사용 가능: " + knownCheckTypes());
+        }
+        List<SecurityCheck> out = new ArrayList<>();
+        List<String> unknown = new ArrayList<>();
+        for (String n : names) {
+            SecurityCheck c = checks.get(n);
+            if (c == null) {
+                unknown.add(n);
+            } else {
+                out.add(c);
+            }
+        }
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException("알 수 없는 점검 모듈 " + unknown + ". 사용 가능: " + knownCheckTypes());
+        }
+        return out;
     }
 
     /** 회귀 판정 (순수 함수 — 단위 테스트 대상). */

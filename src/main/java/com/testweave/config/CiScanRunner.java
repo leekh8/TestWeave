@@ -85,8 +85,7 @@ public class CiScanRunner implements CommandLineRunner {
         List<TargetReport> reports = new ArrayList<>();
         for (String url : urls) {
             try {
-                SecurityTarget target = targetRepo.findByUrl(url)
-                        .orElseGet(() -> targetRepo.save(new SecurityTarget(hostOf(url), url, checkTypes)));
+                SecurityTarget target = syncTarget(url);
                 List<Regression> regressions = scanService.scan(target.getId());
                 reports.add(new TargetReport(target.getName(), url, regressions, null));
             } catch (Exception e) {
@@ -105,7 +104,9 @@ public class CiScanRunner implements CommandLineRunner {
         long regressions = reports.stream().mapToLong(r -> r.countVerdict("REGRESSION")).sum();
         long fixed = reports.stream().mapToLong(r -> r.countVerdict("FIXED")).sum();
         long fails = reports.stream().mapToLong(TargetReport::countFail).sum();
-        long errors = reports.stream().filter(TargetReport::hasError).count();
+        // 예외로 죽은 대상만이 아니라 측정 실패 행이 있는 대상도 센다. 대상이 이틀 연속 죽으면
+        // 둘째 날은 연결 실패가 SAME 이고 MISSING 도 0 이라, 이걸 안 세면 게이트가 통과한다.
+        long errors = reports.stream().filter(TargetReport::scanFailed).count();
         long missing = reports.stream().mapToLong(TargetReport::countMissing).sum();
         long accepted = reports.stream().mapToLong(TargetReport::countAccepted).sum();
         long expired = reports.stream().mapToLong(TargetReport::countExpired).sum();
@@ -137,6 +138,28 @@ public class CiScanRunner implements CommandLineRunner {
     }
 
     /**
+     * 대상을 찾거나 만들고, 모듈 목록을 이번 설정에 맞춘다.
+     *
+     * <p>예전에는 새 대상을 만들 때만 설정값을 썼다. baseline DB 를 이어 쓰는 CI 에서
+     * {@code check-types} 에 BROWSER 를 더해도 기존 대상은 옛 목록 그대로라 BROWSER 가
+     * 한 번도 안 돌았다. 대상 id 와 이력은 그대로 두고 목록만 바꾼다. 모듈을 빼면 그 모듈의
+     * 규칙은 다음 회차에 소멸(MISSING)로 한 번 잡힌다. 조용히 빠지는 것보다 그 편이 낫다.
+     */
+    SecurityTarget syncTarget(String url) {
+        String wanted = scanService.normalizeCheckTypes(checkTypes);
+        SecurityTarget target = targetRepo.findByUrl(url).orElse(null);
+        if (target == null) {
+            return targetRepo.save(new SecurityTarget(hostOf(url), url, wanted));
+        }
+        if (!wanted.equals(target.getCheckTypes())) {
+            System.out.printf("  점검 모듈 변경: %s  %s -> %s%n", hostOf(url), target.getCheckTypes(), wanted);
+            target.setCheckTypes(wanted);
+            target = targetRepo.save(target);
+        }
+        return target;
+    }
+
+    /**
      * 이번 회차에 한 번도 쓰이지 않은 수용 등록부 줄을 알린다.
      *
      * <p>규칙명이 바뀌었거나 대상에서 빠졌거나 이미 고쳐졌는데 줄만 남은 경우다.
@@ -164,12 +187,32 @@ public class CiScanRunner implements CommandLineRunner {
                     .filter(s -> !s.isEmpty() && !s.startsWith("#"))
                     .toList();
             System.out.printf("대상 목록: %s (%d건)%n", file.toAbsolutePath(), fromFile.size());
-            return fromFile;
+            return rejectCredentials(fromFile);
         }
-        return Arrays.stream(targets.split(","))
+        return rejectCredentials(Arrays.stream(targets.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
-                .toList();
+                .toList());
+    }
+
+    /**
+     * 자격증명(userinfo)이 든 URL이 있으면 기동을 멈춘다. 그대로 두면 콘솔, 리포트 아티팩트,
+     * baseline DB 에 비밀번호가 남는다. 메시지에는 몇 번째 대상인지만 적고 URL은 적지 않는다.
+     */
+    static List<String> rejectCredentials(List<String> urls) {
+        for (int i = 0; i < urls.size(); i++) {
+            String userInfo;
+            try {
+                userInfo = URI.create(urls.get(i)).getRawUserInfo();
+            } catch (IllegalArgumentException e) {
+                continue;  // 형식 오류는 스캔 단계에서 SsrfGuard 가 사유와 함께 낸다
+            }
+            if (userInfo != null) {
+                throw new IllegalStateException((i + 1) + "번째 대상 URL에 자격증명(userinfo)이 들어 있습니다."
+                        + " 대상 URL에는 넣지 않습니다");
+            }
+        }
+        return urls;
     }
 
     /**

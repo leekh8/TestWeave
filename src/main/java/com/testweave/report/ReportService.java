@@ -51,7 +51,7 @@ public class ReportService {
         ctx.setVariable("totalRegressions", total(sorted, "REGRESSION"));
         ctx.setVariable("totalFixed", total(sorted, "FIXED"));
         ctx.setVariable("totalFails", sorted.stream().mapToLong(TargetReport::countFail).sum());
-        ctx.setVariable("totalErrors", sorted.stream().filter(TargetReport::hasError).count());
+        ctx.setVariable("totalErrors", sorted.stream().filter(TargetReport::scanFailed).count());
         ctx.setVariable("totalMissing", sorted.stream().mapToLong(TargetReport::countMissing).sum());
         ctx.setVariable("totalAccepted", sorted.stream().mapToLong(TargetReport::countAccepted).sum());
         ctx.setVariable("totalExpired", sorted.stream().mapToLong(TargetReport::countExpired).sum());
@@ -67,7 +67,7 @@ public class ReportService {
     private static int targetRank(TargetReport t) {
         if (t.countVerdict("REGRESSION") > 0) return 0;
         if (t.countMissing() > 0) return 1;   // 대상이 통째로 안 잡힌 신호
-        if (t.hasError()) return 2;
+        if (t.scanFailed()) return 2;  // 예외 또는 측정 실패(연결 실패 등)
         if (t.countExpired() > 0) return 3;   // 다시 보기로 한 날이 지났다
         if (t.countFail() > 0) return 4;
         return 5;

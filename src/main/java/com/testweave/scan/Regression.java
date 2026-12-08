@@ -1,5 +1,7 @@
 package com.testweave.scan;
 
+import com.testweave.check.CheckOutcome;
+
 /**
  * 이번 스캔 결과를 직전(baseline) 결과와 비교한 회귀 판정.
  * verdict: NEW(신규) / REGRESSION(PASS에서 FAIL, 후퇴) / FIXED(FAIL에서 PASS, 개선) / SAME(동일)
@@ -38,6 +40,15 @@ public record Regression(
     /** 등록부에 있으나 회귀나 소멸이라 적용하지 않은 상태. */
     public boolean acceptanceRejected() {
         return acceptance != null && acceptance.rejected();
+    }
+
+    /**
+     * 재지 못한 행. 연결 실패, 정책 차단, 브라우저 결과 부재처럼 "설정이 약하다"가 아니라
+     * "측정이 안 됐다"를 뜻하는 FAIL 이다. 판정 이력과 무관하게 스캔 오류로 센다.
+     * 이틀째 죽어 있는 대상은 SAME 이라 회귀 게이트에 안 걸리기 때문이다.
+     */
+    public boolean measurementError() {
+        return "FAIL".equals(current) && CheckOutcome.MEASUREMENT_FAILURE_RULES.contains(rule);
     }
 
     /** 조치가 필요한 미충족. 수용 중인 것은 빠지고, 기한이 지난 것은 다시 들어온다. */

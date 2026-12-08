@@ -226,4 +226,17 @@ class AcceptanceRegistryTest {
         assertTrue(row.accepted());
         assertTrue(!row.actionableFail());
     }
+
+    @Test
+    @DisplayName("측정 실패(연결 실패)는 수용할 수 없다")
+    void 측정_실패는_수용_불가() {
+        AcceptanceRegistry r = new AcceptanceRegistry();
+        r.configure(List.of(new AcceptanceRegistry.Entry("https://a.example", "HEADER", "HTTP 연결",
+                TODAY.plusDays(30), "사유")), MAX_DAYS);
+        Regression down = new Regression("HEADER", "HTTP 연결", "FAIL", "FAIL", "SAME");
+        Acceptance a = r.decide("https://a.example", down, TODAY);
+        assertNotNull(a);
+        assertTrue(a.rejected(), "재지 못한 것은 상태를 아는 것이 아니다");
+        assertTrue(down.withAcceptance(a).actionableFail());
+    }
 }

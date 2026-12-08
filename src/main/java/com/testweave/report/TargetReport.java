@@ -14,6 +14,14 @@ public record TargetReport(String name, String url, List<Regression> regressions
         return error != null;
     }
 
+    /**
+     * 스캔이 제대로 안 된 대상. 예외로 통째로 실패했거나, 규칙 중 하나라도 측정 실패
+     * (연결 실패, 정책 차단 등)인 경우다. 게이트와 요약의 "오류"가 이 값을 센다.
+     */
+    public boolean scanFailed() {
+        return hasError() || regressions.stream().anyMatch(Regression::measurementError);
+    }
+
     public long countVerdict(String verdict) {
         return regressions.stream().filter(r -> verdict.equals(r.verdict())).count();
     }
