@@ -176,3 +176,6 @@ exceptions.local.txt
 # Python 자취. tools/browser-probe 가 파이썬이라 Java 기준 무시 목록으로는 안 막힌다.
 __pycache__/
 *.py[cod]
+
+# one-off mutation test scripts (break a guard, count whether the tests catch it)
+tools/_*
