@@ -132,4 +132,55 @@ class HeaderCheckTest {
                 .run(new SecurityTarget("t", "https://93.184.216.34/", "HEADER"));
         assertEquals("FAIL", statusOf(os, "클릭재킹 방어(X-Frame-Options)"));
     }
+
+    @Test
+    void referrerPolicy_lastRecognizedTokenWins() {
+        // 브라우저는 알아듣는 마지막 토큰을 쓴다. 앞의 no-referrer 는 효력이 없다
+        assertNotNull(HeaderCheck.headerWeakness("Referrer-Policy", "no-referrer, unsafe-url"));
+        assertNotNull(HeaderCheck.headerWeakness("Referrer-Policy", "unsafe-url"));
+        // 모르는 토큰은 건너뛰고 그 앞의 유효 토큰이 적용된다(새 정책을 쓰면서 옛 브라우저용 대체값을 앞에 두는 방식)
+        assertNull(HeaderCheck.headerWeakness("Referrer-Policy", "strict-origin, future-policy"));
+        assertNull(HeaderCheck.headerWeakness("Referrer-Policy", "unsafe-url, no-referrer"));
+    }
+
+    @Test
+    void referrerPolicy_multipleHeadersAreOneList() {
+        Map<String, List<String>> h = new java.util.HashMap<>(STRONG);
+        h.put("Referrer-Policy", List.of("no-referrer", "unsafe-url"));
+        List<CheckOutcome> os = checkReturning(h)
+                .run(new SecurityTarget("t", "https://93.184.216.34/", "HEADER"));
+        assertEquals("FAIL", statusOf(os, "Referrer-Policy 적용"));
+    }
+
+    @Test
+    void csp_unsafeInlineIgnoredWhenNonceOrHashPresent() {
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "script-src 'self' 'nonce-r4nd0m' 'unsafe-inline'"));
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "default-src 'self'; style-src 'self' 'sha256-abc=' 'unsafe-inline'"));
+        // nonce 가 다른 디렉티브에 있으면 무시되지 않는다
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "script-src 'nonce-r4nd0m'; style-src 'unsafe-inline'"));
+    }
+
+    @Test
+    void csp_schemeOnlyScriptSourcesAreWildcards() {
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'self' https:"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "default-src data:"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src https://*"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src https://*:443/js/"));
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src https://*.example.com"));
+        // img-src 의 https: 는 스크립트 실행과 무관하다
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy", "default-src 'self'; img-src https: data:"));
+    }
+
+    @Test
+    void csp_strictDynamicWithNonceIgnoresHostSources() {
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "script-src 'nonce-r4nd0m' 'strict-dynamic' https: 'unsafe-inline'; object-src 'none'"));
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'strict-dynamic' https:"));
+        // strict-dynamic 은 스크립트 디렉티브에서만 의미가 있다
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "script-src 'self'; style-src 'strict-dynamic' 'unsafe-inline'"));
+    }
 }

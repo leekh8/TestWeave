@@ -64,8 +64,11 @@ public class HeaderCheck implements SecurityCheck {
                     outcomes.add(CheckOutcome.fail(rule, "값이 다른 헤더가 여럿: " + values));
                     continue;
                 }
-                // 존재만으로 PASS 하지 않고 값의 강도까지 검증
-                String weakness = headerWeakness(headerName, values.get(0));
+                // 존재만으로 PASS 하지 않고 값의 강도까지 검증.
+                // Referrer-Policy 는 헤더가 여럿이면 쉼표로 이어 붙인 한 목록으로 해석된다.
+                String value = headerName.equals("Referrer-Policy")
+                        ? String.join(",", values) : values.get(0);
+                String weakness = headerWeakness(headerName, value);
                 outcomes.add(weakness == null
                         ? CheckOutcome.pass(rule)
                         : CheckOutcome.fail(rule, weakness));
@@ -94,7 +97,7 @@ public class HeaderCheck implements SecurityCheck {
      */
     static String headerWeakness(String headerName, String rawValue) {
         String v = rawValue == null ? "" : rawValue.trim();
-        String lower = v.toLowerCase();
+        String lower = v.toLowerCase(Locale.ROOT);
         switch (headerName) {
             case "Strict-Transport-Security":
                 return hstsEnabled(v) ? null : "max-age 부족(1년 미만 또는 비활성): " + v;
@@ -106,13 +109,35 @@ public class HeaderCheck implements SecurityCheck {
             case "Content-Security-Policy":
                 return cspWeakness(v);
             case "Referrer-Policy":
-                for (String tok : lower.split(",")) {
-                    if (REFERRER_TOKENS.contains(tok.trim())) return null;
-                }
-                return "유효한 정책 토큰 없음: " + v;
+                return referrerWeakness(lower, v);
             default:
                 return null;
         }
+    }
+
+    /**
+     * Referrer-Policy 약점. 정상이면 null.
+     *
+     * <p>브라우저는 쉼표 목록에서 <b>알아듣는 마지막 토큰</b>을 쓴다(W3C Referrer Policy 8.1).
+     * 유효한 토큰이 하나라도 있으면 통과시키던 예전 방식은 {@code no-referrer, unsafe-url} 을
+     * 통과시켰는데 실제 적용 값은 unsafe-url 이다. unsafe-url 은 쿼리까지 담긴 전체 URL 을
+     * 평문 http 출처를 포함한 모든 곳으로 보내서, URL 에 든 토큰이 밖으로 샌다.
+     */
+    static String referrerWeakness(String lower, String raw) {
+        String effective = null;
+        for (String tok : lower.split(",")) {
+            String t = tok.trim();
+            if (REFERRER_TOKENS.contains(t)) {
+                effective = t;
+            }
+        }
+        if (effective == null) {
+            return "유효한 정책 토큰 없음: " + raw;
+        }
+        if (effective.equals("unsafe-url")) {
+            return "unsafe-url 은 쿼리를 포함한 전체 URL 을 모든 출처로 보낸다: " + raw;
+        }
+        return null;
     }
 
     /**
@@ -158,6 +183,17 @@ public class HeaderCheck implements SecurityCheck {
      * 같은 호스트가 걸리고, 탭으로 띄운 {@code default-src\t*} 는 빠진다.
      * 스크립트를 제한하는 디렉티브(default-src 또는 script-src)가 없으면 XSS 완화가 없으므로
      * 미충족으로 본다. frame-ancestors 만 있는 CSP 는 클릭재킹만 막는다.
+     *
+     * <p>브라우저 해석(CSP Level 3)을 따른다.
+     * <ul>
+     *   <li>같은 디렉티브에 nonce 나 해시가 있으면 {@code 'unsafe-inline'} 은 무시된다. 구형
+     *       브라우저용으로 함께 적는 흔한 설정이라 FAIL 로 보면 오탐이다.</li>
+     *   <li>스킴만 적은 출처({@code https:}, {@code http:}, {@code data:})와 {@code https://*} 는
+     *       {@code *} 처럼 아무 호스트나 허용한다. 공격자도 https 호스트를 가질 수 있다.</li>
+     *   <li>스크립트 디렉티브에 {@code 'strict-dynamic'} 이 있으면 호스트, 스킴 출처와
+     *       {@code 'unsafe-inline'} 이 무시된다. nonce 나 해시가 없으면 스크립트가 아예 안 뜰 뿐
+     *       약해지지는 않는다.</li>
+     * </ul>
      */
     static String cspWeakness(String value) {
         Map<String, List<String>> directives = new LinkedHashMap<>();
@@ -173,8 +209,12 @@ public class HeaderCheck implements SecurityCheck {
             }
             directives.putIfAbsent(name, sources);  // 같은 디렉티브가 또 나오면 브라우저는 첫 것만 쓴다
         }
-        for (List<String> sources : directives.values()) {
-            if (sources.contains("'unsafe-inline'")) {
+        for (Map.Entry<String, List<String>> d : directives.entrySet()) {
+            List<String> sources = d.getValue();
+            boolean scriptDirective = d.getKey().startsWith("script-src") || d.getKey().equals("default-src");
+            boolean neutralized = hasNonceOrHash(sources)
+                    || (scriptDirective && sources.contains("'strict-dynamic'"));
+            if (sources.contains("'unsafe-inline'") && !neutralized) {
                 return "unsafe-inline 포함: " + value;
             }
         }
@@ -183,9 +223,44 @@ public class HeaderCheck implements SecurityCheck {
         if (script == null) {
             return "스크립트를 제한하는 디렉티브(default-src, script-src)가 없음: " + value;
         }
-        if (script.contains("*")) {
-            return "와일드카드 스크립트 출처: " + value;
+        if (script.contains("'strict-dynamic'")) {
+            return null;  // 호스트, 스킴 출처를 브라우저가 무시한다
+        }
+        for (String src : script) {
+            if (isUnrestrictedSource(src)) {
+                return "와일드카드 스크립트 출처(" + src + "): " + value;
+            }
         }
         return null;
+    }
+
+    private static boolean hasNonceOrHash(List<String> sources) {
+        for (String s : sources) {
+            if (s.startsWith("'nonce-") || s.startsWith("'sha256-")
+                    || s.startsWith("'sha384-") || s.startsWith("'sha512-")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 호스트를 제한하지 않는 출처. 토큰은 소문자로 들어온다. */
+    static boolean isUnrestrictedSource(String src) {
+        if (src.equals("*") || src.equals("http:") || src.equals("https:") || src.equals("data:")) {
+            return true;
+        }
+        int sep = src.indexOf("://");
+        if (sep > 0) {
+            String rest = src.substring(sep + 3);
+            int end = rest.length();
+            for (char c : new char[] {':', '/'}) {
+                int i = rest.indexOf(c);
+                if (i >= 0 && i < end) {
+                    end = i;
+                }
+            }
+            return rest.substring(0, end).equals("*");  // https://* , https://*:443
+        }
+        return false;
     }
 }
