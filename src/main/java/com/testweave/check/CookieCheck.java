@@ -51,6 +51,10 @@ public class CookieCheck implements SecurityCheck {
                 outcomes.add(flag(label, "Secure", secure));
                 outcomes.add(flag(label, "HttpOnly", attrs.contains("httponly")));
                 outcomes.add(sameSiteOutcome(label, sameSiteValue(cookie), secure));
+                CheckOutcome prefix = prefixOutcome(label, cookie, secure);
+                if (prefix != null) {
+                    outcomes.add(prefix);
+                }
             }
         } catch (SsrfBlockedException e) {
             outcomes.add(CheckOutcome.fail(CheckOutcome.RULE_SSRF_BLOCKED, e.getMessage()));
@@ -166,6 +170,44 @@ public class CookieCheck implements SecurityCheck {
             return CheckOutcome.fail(rule, "SameSite=None 인데 Secure 없음");
         }
         return CheckOutcome.pass(rule);
+    }
+
+    /**
+     * 쿠키 이름 접두사 규칙. 접두사가 없으면 null(규칙을 만들지 않는다).
+     *
+     * <p>{@code __Secure-} 는 Secure 필수, {@code __Host-} 는 Secure, {@code Path=/}, Domain 없음이
+     * 필수다(RFC 6265bis 4.1.3). 어기면 브라우저가 쿠키를 <b>저장하지 않는다.</b> 서버 쪽에서는
+     * 오류가 안 나고 로그인만 조용히 풀리거나, 접두사로 기대한 보호(하위 도메인이 덮어쓰지 못함)가
+     * 사라진 다른 이름의 쿠키로 대체된 것을 모른다. 접두사 비교는 브라우저처럼 대소문자를 가리지 않는다.
+     *
+     * <p>접두사가 없는 쿠키에는 규칙을 만들지 않는다. 만들면 기존 대상마다 규칙이 새로 생겨
+     * 첫 회차에 NEW 가 쏟아진다.
+     */
+    static CheckOutcome prefixOutcome(String label, String setCookie, boolean secure) {
+        String lower = nameOf(setCookie).toLowerCase(Locale.ROOT);
+        boolean host = lower.startsWith("__host-");
+        if (!host && !lower.startsWith("__secure-")) {
+            return null;
+        }
+        String rule = "쿠키 " + label + " 접두사 규칙";
+        List<String> problems = new ArrayList<>();
+        if (!secure) {
+            problems.add("Secure 없음");
+        }
+        if (host) {
+            String path = attributeValue(setCookie, "path");
+            if (!path.equals("/")) {
+                problems.add("Path=/ 아님(" + (path.isEmpty() ? "없음" : path) + ")");
+            }
+            if (!attributeValue(setCookie, "domain").isEmpty()) {
+                problems.add("Domain 지정됨");
+            }
+        }
+        if (problems.isEmpty()) {
+            return CheckOutcome.pass(rule);
+        }
+        return CheckOutcome.fail(rule, (host ? "__Host-" : "__Secure-")
+                + " 요건 위반, 브라우저가 저장하지 않는다: " + String.join(", ", problems));
     }
 
     private static final Set<String> VALID_SAMESITE = Set.of("strict", "lax", "none");

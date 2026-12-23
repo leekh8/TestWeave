@@ -122,4 +122,45 @@ class CookieCheckTest {
         assertEquals(3, os.size(), os.toString());
         assertTrue(os.stream().allMatch(o -> o.status().equals("PASS")), os.toString());
     }
+
+    @Test
+    void prefix_noPrefixMakesNoRule() {
+        assertNull(CookieCheck.prefixOutcome("sid", "sid=1; Secure", true));
+    }
+
+    @Test
+    void prefix_secureRequiresSecure() {
+        assertEquals("FAIL", CookieCheck.prefixOutcome("__Secure-id", "__Secure-id=1; Path=/", false).status());
+        assertEquals("PASS", CookieCheck.prefixOutcome("__Secure-id", "__Secure-id=1; Secure; Domain=example.com", true).status());
+    }
+
+    @Test
+    void prefix_hostRequiresRootPathAndNoDomain() {
+        assertEquals("PASS", CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure; Path=/", true).status());
+        CheckOutcome noPath = CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure", true);
+        assertEquals("FAIL", noPath.status());
+        assertTrue(noPath.detail().contains("Path=/"), noPath.detail());
+        assertEquals("FAIL", CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure; Path=/app", true).status());
+        CheckOutcome withDomain = CookieCheck.prefixOutcome("__Host-sid",
+                "__Host-sid=1; Secure; Path=/; Domain=example.com", true);
+        assertEquals("FAIL", withDomain.status());
+        assertTrue(withDomain.detail().contains("Domain"), withDomain.detail());
+    }
+
+    @Test
+    void prefix_isCaseInsensitiveLikeBrowsers() {
+        assertEquals("FAIL", CookieCheck.prefixOutcome("__HOST-sid", "__HOST-sid=1; Path=/", false).status());
+    }
+
+    @Test
+    void prefixRule_appearsInRunOnlyForPrefixedCookies() {
+        CookieCheck check = checkWithHops(Map.of("https://93.184.216.34/", resp(200, null,
+                "__Host-sid=1; Secure; HttpOnly; SameSite=Lax; Path=/app",
+                "theme=dark; Secure; HttpOnly; SameSite=Lax")));
+        List<CheckOutcome> os = check.run(new SecurityTarget("t", "https://93.184.216.34/", "COOKIE"));
+        assertEquals(7, os.size(), os.toString());
+        assertTrue(os.stream().anyMatch(o -> o.rule().equals("쿠키 __Host-sid 접두사 규칙")
+                && o.status().equals("FAIL")), os.toString());
+        assertFalse(os.stream().anyMatch(o -> o.rule().equals("쿠키 theme 접두사 규칙")), os.toString());
+    }
 }
