@@ -66,8 +66,10 @@ public class HeaderCheck implements SecurityCheck {
                 }
                 // 존재만으로 PASS 하지 않고 값의 강도까지 검증.
                 // Referrer-Policy 는 헤더가 여럿이면 쉼표로 이어 붙인 한 목록으로 해석된다.
-                String value = headerName.equals("Referrer-Policy")
-                        ? String.join(",", values) : values.get(0);
+                // CSP 는 헤더 하나하나가 별개 정책이고 브라우저가 전부 적용한다(쉼표도 정책 구분자).
+                boolean joined = headerName.equals("Referrer-Policy")
+                        || headerName.equals("Content-Security-Policy");
+                String value = joined ? String.join(",", values) : values.get(0);
                 String weakness = headerWeakness(headerName, value);
                 outcomes.add(weakness == null
                         ? CheckOutcome.pass(rule)
@@ -196,8 +198,24 @@ public class HeaderCheck implements SecurityCheck {
      * </ul>
      */
     static String cspWeakness(String value) {
+        // 정책이 여럿이면 브라우저는 모두를 동시에 적용한다. 하나라도 강하면 그 정책이 이미
+        // 막으므로 전체도 강하다. 전부 약할 때만 첫 약점을 낸다.
+        String first = null;
+        for (String policy : value.split(",")) {
+            String w = singlePolicyWeakness(policy, value);
+            if (w == null) {
+                return null;
+            }
+            if (first == null) {
+                first = w;
+            }
+        }
+        return first;
+    }
+
+    private static String singlePolicyWeakness(String policy, String value) {
         Map<String, List<String>> directives = new LinkedHashMap<>();
-        for (String part : value.split(";")) {
+        for (String part : policy.split(";")) {
             String[] tokens = part.trim().split("\\s+");
             if (tokens.length == 0 || tokens[0].isEmpty()) {
                 continue;
@@ -211,7 +229,10 @@ public class HeaderCheck implements SecurityCheck {
         }
         for (Map.Entry<String, List<String>> d : directives.entrySet()) {
             List<String> sources = d.getValue();
-            boolean scriptDirective = d.getKey().startsWith("script-src") || d.getKey().equals("default-src");
+            // strict-dynamic 은 스크립트에만 효력이 있다. default-src 는 style-src 가 없으면
+            // 스타일에도 쓰이므로 그때는 default-src 의 unsafe-inline 이 스타일에 그대로 남는다.
+            boolean scriptDirective = d.getKey().startsWith("script-src")
+                    || (d.getKey().equals("default-src") && directives.containsKey("style-src"));
             boolean neutralized = hasNonceOrHash(sources)
                     || (scriptDirective && sources.contains("'strict-dynamic'"));
             if (sources.contains("'unsafe-inline'") && !neutralized) {
@@ -223,21 +244,33 @@ public class HeaderCheck implements SecurityCheck {
         if (script == null) {
             return "스크립트를 제한하는 디렉티브(default-src, script-src)가 없음: " + value;
         }
-        if (script.contains("'strict-dynamic'")) {
-            return null;  // 호스트, 스킴 출처를 브라우저가 무시한다
+        // <script src> 는 script-src-elem 이 있으면 그것을 쓴다. script-src 만 보면
+        // script-src 'self'; script-src-elem https: 가 통과한다.
+        List<List<String>> scriptLists = new ArrayList<>();
+        scriptLists.add(script);
+        if (directives.containsKey("script-src-elem")) {
+            scriptLists.add(directives.get("script-src-elem"));
         }
-        for (String src : script) {
-            if (isUnrestrictedSource(src)) {
-                return "와일드카드 스크립트 출처(" + src + "): " + value;
+        for (List<String> list : scriptLists) {
+            if (list.contains("'strict-dynamic'")) {
+                continue;  // 호스트, 스킴 출처를 브라우저가 무시한다
+            }
+            for (String src : list) {
+                if (isUnrestrictedSource(src)) {
+                    return "와일드카드 스크립트 출처(" + src + "): " + value;
+                }
             }
         }
         return null;
     }
 
+    /** 문법에 맞는 nonce, 해시 출처(CSP3 2.3.1). 소문자로 들어온다. {@code 'nonce-'} 처럼 값이 없으면 브라우저가 무시한다. */
+    private static final java.util.regex.Pattern NONCE_OR_HASH =
+            java.util.regex.Pattern.compile("'(nonce|sha256|sha384|sha512)-[a-z0-9+/_-]+={0,2}'");
+
     private static boolean hasNonceOrHash(List<String> sources) {
         for (String s : sources) {
-            if (s.startsWith("'nonce-") || s.startsWith("'sha256-")
-                    || s.startsWith("'sha384-") || s.startsWith("'sha512-")) {
+            if (NONCE_OR_HASH.matcher(s).matches()) {
                 return true;
             }
         }

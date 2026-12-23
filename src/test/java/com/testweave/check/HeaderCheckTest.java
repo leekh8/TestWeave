@@ -183,4 +183,40 @@ class HeaderCheckTest {
         assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy",
                 "script-src 'self'; style-src 'strict-dynamic' 'unsafe-inline'"));
     }
+
+    @Test
+    void csp_scriptSrcElemIsChecked() {
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'self'; script-src-elem https:"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "script-src 'nonce-abc' 'strict-dynamic'; script-src-elem *"));
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'self'; script-src-elem 'self'"));
+    }
+
+    @Test
+    void csp_malformedNonceDoesNotNeutralizeUnsafeInline() {
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'unsafe-inline' 'nonce-'"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'unsafe-inline' 'sha256-!!!'"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'unsafe-inline' 'nonce-abc"));
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src 'unsafe-inline' 'nonce-QWxh_-+/=='"));
+    }
+
+    @Test
+    void csp_defaultSrcStrictDynamicDoesNotCoverStyles() {
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "default-src 'strict-dynamic' 'unsafe-inline'; script-src 'self'"));
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy",
+                "default-src 'strict-dynamic' 'unsafe-inline'; style-src 'self'"));
+    }
+
+    @Test
+    void csp_multiplePoliciesAreAllEnforced() {
+        // 하나라도 강하면 브라우저가 그 정책으로 막는다
+        assertNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src https:, script-src 'self'"));
+        assertNotNull(HeaderCheck.headerWeakness("Content-Security-Policy", "script-src https:, frame-ancestors 'none'"));
+        Map<String, List<String>> h = new java.util.HashMap<>(STRONG);
+        h.put("Content-Security-Policy", List.of("script-src https:", "default-src 'self'"));
+        List<CheckOutcome> os = checkReturning(h)
+                .run(new SecurityTarget("t", "https://93.184.216.34/", "HEADER"));
+        assertEquals("PASS", statusOf(os, "CSP 적용"));
+    }
 }
