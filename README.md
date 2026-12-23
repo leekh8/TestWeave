@@ -1,5 +1,7 @@
 # TestWeave: Web Security Regression Scanner
 
+[![Tests](https://github.com/leekh8/TestWeave/actions/workflows/test.yml/badge.svg)](https://github.com/leekh8/TestWeave/actions/workflows/test.yml)
+
 > 웹, API의 보안 설정(응답 헤더, TLS, 쿠키 플래그)을 점검하고 **직전 결과(baseline)와 비교해 "회귀"** 를 찾는 도구.
 
 ## Why
@@ -191,6 +193,7 @@ src/main/resources/
   templates/report.html              # 리포트 템플릿 (REGRESSION 강조)
   application-ci.properties          # ci 대상/체크 설정 + H2 파일 DB
 .github/workflows/security-scan.yml  # 매일 06:20 KST 스케줄 스캔 + 회귀 시 실패
+.github/workflows/test.yml           # push, PR 마다 Gradle 테스트 + 점검기 단위 테스트
 tools/browser-probe/probe.py         # 브라우저 점검기(파이썬). 아래 «브라우저 점검» 참고
 ```
 

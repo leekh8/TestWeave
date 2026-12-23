@@ -1,0 +1,58 @@
+name: Tests
+
+# 정기 스캔(security-scan.yml)과 별개로, 코드가 바뀔 때마다 단위 테스트를 돌린다.
+# 스캔은 매일 결과만 보므로 점검 로직이 깨져도 다음 날 아침까지 모른다.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Gradle test
+        run: |
+          chmod +x gradlew
+          ./gradlew test --console=plain
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: build/reports/tests/
+          retention-days: 7
+
+  browser-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Playwright 없이 도는 단위 테스트만. 러너에 기본으로 깔린 python3 를 쓴다
+      - name: Probe unit tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -m unittest discover -s tools/browser-probe -p "test_*.py" -v
