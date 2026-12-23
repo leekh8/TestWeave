@@ -6,7 +6,6 @@ import org.springframework.stereotype.Component;
 import java.net.http.HttpHeaders;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -51,16 +50,27 @@ public class CorsCheck implements SecurityCheck {
     @Override
     public List<CheckOutcome> run(SecurityTarget target) {
         List<CheckOutcome> outcomes = new ArrayList<>();
-        try {
-            HttpHeaders arbitrary = fetcher.fetch(target.getUrl(), Map.of("Origin", PROBE_ORIGIN)).headers();
-            outcomes.add(originOutcome(RULE_ARBITRARY, PROBE_ORIGIN, arbitrary));
-            HttpHeaders nullOrigin = fetcher.fetch(target.getUrl(), Map.of("Origin", "null")).headers();
-            outcomes.add(originOutcome(RULE_NULL, "null", nullOrigin));
-        } catch (SsrfBlockedException e) {
-            outcomes.add(CheckOutcome.fail(CheckOutcome.RULE_SSRF_BLOCKED, e.getMessage()));
-        } catch (Exception ex) {
-            outcomes.add(CheckOutcome.fail(CheckOutcome.RULE_HTTP_CONNECT,
-                    target.getUrl() + " 요청 실패: " + ex.getMessage()));
+        // 두 요청은 따로 실패할 수 있다. 첫 요청이 끊겼다고 둘째를 건너뛰면 null 출처 회귀를 놓친다.
+        // 실패 행은 규칙 키가 겹치지 않게 하나만 남긴다.
+        CheckOutcome failure = null;
+        String[][] probes = {{RULE_ARBITRARY, PROBE_ORIGIN}, {RULE_NULL, "null"}};
+        for (String[] probe : probes) {
+            try {
+                SafeHttpFetcher.Fetched f = fetcher.fetch(target.getUrl(), Map.of("Origin", probe[1]));
+                outcomes.add(originOutcome(probe[0], probe[1], f.headers(), f.finalUrl(), target.getUrl()));
+            } catch (SsrfBlockedException e) {
+                // 정책 차단은 Origin 과 무관하다. 다음 요청도 같은 이유로 막힌다
+                outcomes.add(CheckOutcome.fail(CheckOutcome.RULE_SSRF_BLOCKED, e.getMessage()));
+                return outcomes;
+            } catch (Exception ex) {
+                if (failure == null) {
+                    failure = CheckOutcome.fail(CheckOutcome.RULE_HTTP_CONNECT,
+                            target.getUrl() + " 요청 실패: " + ex.getMessage());
+                }
+            }
+        }
+        if (failure != null) {
+            outcomes.add(failure);
         }
         return outcomes;
     }
@@ -68,20 +78,31 @@ public class CorsCheck implements SecurityCheck {
     /**
      * 보낸 Origin 이 허용됐는지 판정.
      *
-     * <p>브라우저는 {@code Access-Control-Allow-Origin} 이 정확히 하나이고 요청 Origin 과 글자 그대로
-     * 같을 때만 허용한다. 헤더가 둘 이상이면 CORS 가 실패하므로 반사로 보지 않는다.
+     * <p>Fetch 표준의 CORS 검사를 따른다. {@code Access-Control-Allow-Origin} 은 정확히 하나이고
+     * 요청 Origin 과 글자 그대로 같아야 하며, 자격증명 허용은 {@code Access-Control-Allow-Credentials}
+     * 가 정확히 하나이고 값이 소문자 {@code true} 일 때만이다({@code TRUE}, 두 줄은 브라우저가 거부).
+     *
+     * <p>리다이렉트됐으면 최종 URL 을 detail 에 적는다. 판정은 최종 응답 기준이다. 브라우저는
+     * 중간 홉에서도 CORS 검사를 하고 교차 출처 리다이렉트 뒤에는 Origin 을 null 로 바꾸므로,
+     * 이 경우 FAIL 은 대상 URL 이 아니라 최종 URL 의 설정을 가리킨다.
      */
     static CheckOutcome originOutcome(String rule, String sentOrigin, HttpHeaders headers) {
+        return originOutcome(rule, sentOrigin, headers, null, null);
+    }
+
+    static CheckOutcome originOutcome(String rule, String sentOrigin, HttpHeaders headers,
+                                      String finalUrl, String targetUrl) {
         List<String> acao = headers.allValues("Access-Control-Allow-Origin");
         boolean reflected = acao.size() == 1 && acao.get(0).trim().equals(sentOrigin);
-        boolean credentials = headers.allValues("Access-Control-Allow-Credentials").stream()
-                .anyMatch(v -> v.trim().toLowerCase(Locale.ROOT).equals("true"));
+        List<String> acac = headers.allValues("Access-Control-Allow-Credentials");
+        boolean credentials = acac.size() == 1 && acac.get(0).trim().equals("true");
+        String where = finalUrl != null && !finalUrl.equals(targetUrl) ? " (리다이렉트 뒤 " + finalUrl + ")" : "";
         if (reflected && credentials) {
             return CheckOutcome.fail(rule, "Origin " + sentOrigin
-                    + " 을 허용하고 자격증명도 허용한다. 다른 사이트가 로그인한 사용자의 응답을 읽을 수 있다");
+                    + " 을 허용하고 자격증명도 허용한다. 다른 사이트가 로그인한 사용자의 응답을 읽을 수 있다" + where);
         }
         if (reflected) {
-            return CheckOutcome.pass(rule, "Origin " + sentOrigin + " 을 허용한다(자격증명은 허용 안 함)");
+            return CheckOutcome.pass(rule, "Origin " + sentOrigin + " 을 허용한다(자격증명은 허용 안 함)" + where);
         }
         return CheckOutcome.pass(rule);
     }

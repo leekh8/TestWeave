@@ -31,6 +31,9 @@ import java.util.Optional;
 public class SafeHttpFetcher {
 
     static final int MAX_REDIRECTS = 5;
+
+    /** 점검 모듈이 붙일 수 있는 요청 헤더. 자격증명 성격의 헤더는 넣지 않는다. */
+    static final java.util.Set<String> ALLOWED_REQUEST_HEADERS = java.util.Set.of("Origin");
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
 
@@ -77,8 +80,11 @@ public class SafeHttpFetcher {
      * @param headers    최종 응답의 헤더
      * @param setCookies 모든 홉의 Set-Cookie. 로그인이나 세션 발급은 302 응답에 쿠키를 싣는
      *                   경우가 흔해서, 최종 응답만 보면 그 쿠키가 통째로 안 보인다.
+     * @param setCookieUrls setCookies 와 같은 순서로, 그 쿠키를 보낸 홉의 URL. 브라우저는 평문 http
+     *                   응답이 보낸 Secure 쿠키를 저장하지 않아서 어느 스킴에서 왔는지 알아야 한다.
      */
-    public record Fetched(String finalUrl, HttpHeaders headers, List<String> setCookies) {
+    public record Fetched(String finalUrl, HttpHeaders headers, List<String> setCookies,
+                          List<String> setCookieUrls) {
     }
 
     /** 리다이렉트를 SsrfGuard로 검증하며 따라간 최종 응답의 헤더. */
@@ -95,17 +101,24 @@ public class SafeHttpFetcher {
 
     /**
      * 요청 헤더를 붙여 fetch 한다. 헤더는 모든 홉에 같이 보낸다.
-     * 이름과 값에 줄바꿈이 있으면 거부한다(헤더 주입). 호출부가 상수만 넘기더라도 경계에서 막는다.
+     *
+     * <p>허용하는 헤더는 {@link #ALLOWED_REQUEST_HEADERS} 뿐이다. 모든 홉에 같은 헤더를 보내므로
+     * {@code Authorization}, {@code Cookie} 같은 값을 넘기면 다른 출처로 리다이렉트될 때 그대로 샌다.
+     * 값에 줄바꿈이 있으면 거부한다(헤더 주입). 호출부가 상수만 넘기더라도 경계에서 막는다.
      */
     public Fetched fetch(String url, Map<String, String> requestHeaders)
             throws IOException, InterruptedException, SsrfBlockedException {
         for (Map.Entry<String, String> h : requestHeaders.entrySet()) {
-            if (hasLineBreak(h.getKey()) || hasLineBreak(h.getValue())) {
+            if (!ALLOWED_REQUEST_HEADERS.contains(h.getKey())) {
+                throw new IllegalArgumentException("허용하지 않는 요청 헤더: " + h.getKey());
+            }
+            if (hasLineBreak(h.getValue())) {
                 throw new IllegalArgumentException("요청 헤더에 줄바꿈: " + h.getKey());
             }
         }
         String current = url;
         List<String> cookies = new ArrayList<>();
+        List<String> cookieUrls = new ArrayList<>();
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             String block = SsrfGuard.blockReason(current, policy.allowPrivate());
             if (block != null) {
@@ -113,14 +126,17 @@ public class SafeHttpFetcher {
             }
             Response res = requestHeaders.isEmpty()
                     ? transport.send(current) : transport.send(current, requestHeaders);
-            cookies.addAll(res.headers().allValues("Set-Cookie"));
+            for (String c : res.headers().allValues("Set-Cookie")) {
+                cookies.add(c);
+                cookieUrls.add(current);
+            }
             if (res.status() >= 300 && res.status() < 400 && res.location().isPresent()) {
                 // Location은 상대 경로일 수 있으므로 현재 URI 기준으로 절대화 →
                 // 다음 루프에서 SsrfGuard로 재검증한다.
                 current = URI.create(current).resolve(res.location().get()).toString();
                 continue;
             }
-            return new Fetched(current, res.headers(), List.copyOf(cookies));
+            return new Fetched(current, res.headers(), List.copyOf(cookies), List.copyOf(cookieUrls));
         }
         throw new SsrfBlockedException("리다이렉트 횟수 초과(" + MAX_REDIRECTS + ")");
     }

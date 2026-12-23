@@ -27,7 +27,7 @@ class CorsCheckTest {
     }
 
     /** 받은 Origin 을 기록하고, 응답 헤더는 Origin 별로 정한 값을 돌려준다. */
-    private static final class OriginEcho implements SafeHttpFetcher.Transport {
+    private static class OriginEcho implements SafeHttpFetcher.Transport {
         final List<String> seenOrigins = new ArrayList<>();
         final java.util.function.Function<String, Map<String, List<String>>> responder;
 
@@ -90,7 +90,7 @@ class CorsCheckTest {
     void onlyNullAllowed_failsNullRuleOnly() {
         List<CheckOutcome> os = run(new OriginEcho(origin -> {
             Map<String, List<String>> h = new HashMap<>();
-            h.put("Access-Control-Allow-Credentials", List.of("TRUE"));
+            h.put("Access-Control-Allow-Credentials", List.of("true"));
             if ("null".equals(origin)) {
                 h.put("Access-Control-Allow-Origin", List.of("null"));
             }
@@ -106,6 +106,64 @@ class CorsCheckTest {
                 "Access-Control-Allow-Origin", List.of(CorsCheck.PROBE_ORIGIN, "https://a.example"),
                 "Access-Control-Allow-Credentials", List.of("true")));
         assertEquals("PASS", CorsCheck.originOutcome("r", CorsCheck.PROBE_ORIGIN, h).status());
+    }
+
+    @Test
+    void credentialsHeaderMustBeExactlyOneLowercaseTrue() {
+        Map<String, List<String>> base = Map.of("Access-Control-Allow-Origin", List.of(CorsCheck.PROBE_ORIGIN));
+        for (List<String> acac : List.of(List.of("TRUE"), List.of("true", "true"), List.of("true", "false"))) {
+            Map<String, List<String>> h = new HashMap<>(base);
+            h.put("Access-Control-Allow-Credentials", acac);
+            assertEquals("PASS", CorsCheck.originOutcome("r", CorsCheck.PROBE_ORIGIN, headers(h)).status(),
+                    "브라우저가 거부하는 값: " + acac);
+        }
+    }
+
+    @Test
+    void firstRequestFailure_stillRunsNullProbe() {
+        SafeHttpFetcher.Transport t = new SafeHttpFetcher.Transport() {
+            @Override
+            public SafeHttpFetcher.Response send(String url) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public SafeHttpFetcher.Response send(String url, Map<String, String> rh) throws java.io.IOException {
+                if (!"null".equals(rh.get("Origin"))) {
+                    throw new java.io.IOException("connection reset");
+                }
+                return new SafeHttpFetcher.Response(200, headers(Map.of(
+                        "Access-Control-Allow-Origin", List.of("null"),
+                        "Access-Control-Allow-Credentials", List.of("true"))), Optional.empty());
+            }
+        };
+        List<CheckOutcome> os = new CorsCheck(new SafeHttpFetcher(t)).run(new SecurityTarget("t", TARGET, "CORS"));
+        assertEquals("FAIL", byRule(os, CorsCheck.RULE_NULL).status());
+        assertEquals("FAIL", byRule(os, CheckOutcome.RULE_HTTP_CONNECT).status());
+        assertEquals(2, os.size(), os.toString());
+    }
+
+    @Test
+    void redirectToPrivateAddress_isBlockedWithOriginHeader() {
+        OriginEcho t = new OriginEcho(origin -> Map.of()) {
+            @Override
+            public SafeHttpFetcher.Response send(String url, Map<String, String> rh) {
+                seenOrigins.add(rh.get("Origin"));
+                return new SafeHttpFetcher.Response(302, headers(Map.of()), Optional.of("http://169.254.169.254/"));
+            }
+        };
+        List<CheckOutcome> os = new CorsCheck(new SafeHttpFetcher(t)).run(new SecurityTarget("t", TARGET, "CORS"));
+        assertEquals(CheckOutcome.RULE_SSRF_BLOCKED, os.get(0).rule(), os.toString());
+        assertEquals(1, t.seenOrigins.size(), "메타데이터 주소로는 요청을 보내지 않아야 한다");
+    }
+
+    @Test
+    void redirectedResponse_namesFinalUrl() {
+        CheckOutcome o = CorsCheck.originOutcome("r", "null", headers(Map.of(
+                "Access-Control-Allow-Origin", List.of("null"),
+                "Access-Control-Allow-Credentials", List.of("true"))),
+                "https://93.184.216.34/api", TARGET);
+        assertTrue(o.detail().contains("https://93.184.216.34/api"), o.detail());
     }
 
     @Test
@@ -127,8 +185,17 @@ class CorsCheckTest {
     @Test
     void fetcherRejectsHeaderInjection() {
         SafeHttpFetcher f = new SafeHttpFetcher(new OriginEcho(origin -> Map.of()));
-        assertThrows(IllegalArgumentException.class,
-                () -> f.fetch(TARGET, Map.of("Origin", "https://a.example\r\nX-Evil: 1")));
+        for (String bad : List.of("https://a.example\r\nX-Evil: 1", "a\rb", "a\nb")) {
+            assertThrows(IllegalArgumentException.class, () -> f.fetch(TARGET, Map.of("Origin", bad)), bad);
+        }
+    }
+
+    @Test
+    void fetcherRejectsHeadersOutsideAllowlist() {
+        SafeHttpFetcher f = new SafeHttpFetcher(new OriginEcho(origin -> Map.of()));
+        for (String name : List.of("Authorization", "Cookie", "Origin\r\nX-Evil")) {
+            assertThrows(IllegalArgumentException.class, () -> f.fetch(TARGET, Map.of(name, "x")), name);
+        }
     }
 
     @Test
