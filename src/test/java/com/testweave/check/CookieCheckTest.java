@@ -125,31 +125,50 @@ class CookieCheckTest {
 
     @Test
     void prefix_noPrefixMakesNoRule() {
-        assertNull(CookieCheck.prefixOutcome("sid", "sid=1; Secure", true));
+        assertNull(CookieCheck.prefixOutcome("sid", "sid=1; Secure", true, true));
     }
 
     @Test
     void prefix_secureRequiresSecure() {
-        assertEquals("FAIL", CookieCheck.prefixOutcome("__Secure-id", "__Secure-id=1; Path=/", false).status());
-        assertEquals("PASS", CookieCheck.prefixOutcome("__Secure-id", "__Secure-id=1; Secure; Domain=example.com", true).status());
+        assertEquals("FAIL", CookieCheck.prefixOutcome("__Secure-id", "__Secure-id=1; Path=/", false, true).status());
+        assertEquals("PASS", CookieCheck.prefixOutcome("__Secure-id", "__Secure-id=1; Secure; Domain=example.com", true, true).status());
     }
 
     @Test
     void prefix_hostRequiresRootPathAndNoDomain() {
-        assertEquals("PASS", CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure; Path=/", true).status());
-        CheckOutcome noPath = CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure", true);
+        assertEquals("PASS", CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure; Path=/", true, true).status());
+        CheckOutcome noPath = CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure", true, true);
         assertEquals("FAIL", noPath.status());
         assertTrue(noPath.detail().contains("Path=/"), noPath.detail());
-        assertEquals("FAIL", CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure; Path=/app", true).status());
+        assertEquals("FAIL", CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure; Path=/app", true, true).status());
         CheckOutcome withDomain = CookieCheck.prefixOutcome("__Host-sid",
-                "__Host-sid=1; Secure; Path=/; Domain=example.com", true);
+                "__Host-sid=1; Secure; Path=/; Domain=example.com", true, true);
         assertEquals("FAIL", withDomain.status());
         assertTrue(withDomain.detail().contains("Domain"), withDomain.detail());
     }
 
     @Test
+    void prefix_cookieFromPlainHttpHopFails() {
+        CheckOutcome o = CookieCheck.prefixOutcome("__Host-sid", "__Host-sid=1; Secure; Path=/", true, false);
+        assertEquals("FAIL", o.status());
+        assertTrue(o.detail().contains("https"), o.detail());
+    }
+
+    @Test
+    void prefixRule_usesSchemeOfHopThatSetTheCookie() {
+        // http 홉이 쿠키를 싣고 https 로 넘기는 흐름. 최종 URL 이 https 여도 쿠키는 평문으로 왔다
+        CookieCheck check = checkWithHops(Map.of(
+                "http://93.184.216.34/", resp(302, "https://93.184.216.34/",
+                        "__Secure-sid=1; Secure; HttpOnly; SameSite=Lax"),
+                "https://93.184.216.34/", resp(200, null)));
+        List<CheckOutcome> os = check.run(new SecurityTarget("t", "http://93.184.216.34/", "COOKIE"));
+        assertTrue(os.stream().anyMatch(o -> o.rule().equals("쿠키 __Secure-sid 접두사 규칙")
+                && o.status().equals("FAIL")), os.toString());
+    }
+
+    @Test
     void prefix_isCaseInsensitiveLikeBrowsers() {
-        assertEquals("FAIL", CookieCheck.prefixOutcome("__HOST-sid", "__HOST-sid=1; Path=/", false).status());
+        assertEquals("FAIL", CookieCheck.prefixOutcome("__HOST-sid", "__HOST-sid=1; Path=/", false, true).status());
     }
 
     @Test
