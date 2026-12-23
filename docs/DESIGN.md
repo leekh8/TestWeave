@@ -21,7 +21,7 @@
 [스캔] ScanService.scan(targetId)
    │   ├─ baseline = 직전 스캔의 규칙별 상태 로드
    │   ├─ 각 SecurityCheck.run(target) → List<CheckOutcome>
-   │   │      HeaderCheck / CookieCheck / TlsCheck (java.net.http, javax.net.ssl)
+   │   │      HeaderCheck / CookieCheck / TlsCheck / CorsCheck (java.net.http, javax.net.ssl)
    │   ├─ ScanResult 저장 (PASS/FAIL/detail)
    │   └─ verdict(baseline, current) → Regression
    │

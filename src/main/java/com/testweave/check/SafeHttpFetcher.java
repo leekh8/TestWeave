@@ -12,6 +12,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -39,6 +40,12 @@ public class SafeHttpFetcher {
 
     interface Transport {
         Response send(String url) throws IOException, InterruptedException;
+
+        /** 요청 헤더를 붙여 보낸다. 헤더가 필요 없는 테스트 transport 는 구현하지 않아도 된다. */
+        default Response send(String url, Map<String, String> requestHeaders)
+                throws IOException, InterruptedException {
+            return send(url);
+        }
     }
 
     private final Transport transport;
@@ -83,6 +90,20 @@ public class SafeHttpFetcher {
     /** 리다이렉트를 SsrfGuard로 검증하며 따라간다. 홉마다 Set-Cookie 를 모은다. */
     public Fetched fetch(String url)
             throws IOException, InterruptedException, SsrfBlockedException {
+        return fetch(url, Map.of());
+    }
+
+    /**
+     * 요청 헤더를 붙여 fetch 한다. 헤더는 모든 홉에 같이 보낸다.
+     * 이름과 값에 줄바꿈이 있으면 거부한다(헤더 주입). 호출부가 상수만 넘기더라도 경계에서 막는다.
+     */
+    public Fetched fetch(String url, Map<String, String> requestHeaders)
+            throws IOException, InterruptedException, SsrfBlockedException {
+        for (Map.Entry<String, String> h : requestHeaders.entrySet()) {
+            if (hasLineBreak(h.getKey()) || hasLineBreak(h.getValue())) {
+                throw new IllegalArgumentException("요청 헤더에 줄바꿈: " + h.getKey());
+            }
+        }
         String current = url;
         List<String> cookies = new ArrayList<>();
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -90,7 +111,8 @@ public class SafeHttpFetcher {
             if (block != null) {
                 throw new SsrfBlockedException(block);
             }
-            Response res = transport.send(current);
+            Response res = requestHeaders.isEmpty()
+                    ? transport.send(current) : transport.send(current, requestHeaders);
             cookies.addAll(res.headers().allValues("Set-Cookie"));
             if (res.status() >= 300 && res.status() < 400 && res.location().isPresent()) {
                 // Location은 상대 경로일 수 있으므로 현재 URI 기준으로 절대화 →
@@ -103,19 +125,32 @@ public class SafeHttpFetcher {
         throw new SsrfBlockedException("리다이렉트 횟수 초과(" + MAX_REDIRECTS + ")");
     }
 
+    private static boolean hasLineBreak(String s) {
+        return s == null || s.indexOf('\r') >= 0 || s.indexOf('\n') >= 0;
+    }
+
     private static Transport realTransport() {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NEVER) // 수동 추적 — 각 홉을 가드로 검증
                 .build();
-        return url -> {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(REQUEST_TIMEOUT)
-                    .GET()
-                    .build();
-            HttpResponse<Void> res = client.send(req, HttpResponse.BodyHandlers.discarding());
-            return new Response(res.statusCode(), res.headers(),
-                    res.headers().firstValue("Location"));
+        return new Transport() {
+            @Override
+            public Response send(String url) throws IOException, InterruptedException {
+                return send(url, Map.of());
+            }
+
+            @Override
+            public Response send(String url, Map<String, String> requestHeaders)
+                    throws IOException, InterruptedException {
+                HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(REQUEST_TIMEOUT)
+                        .GET();
+                requestHeaders.forEach(b::header);
+                HttpResponse<Void> res = client.send(b.build(), HttpResponse.BodyHandlers.discarding());
+                return new Response(res.statusCode(), res.headers(),
+                        res.headers().firstValue("Location"));
+            }
         };
     }
 }
