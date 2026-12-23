@@ -33,14 +33,18 @@ public class CookieCheck implements SecurityCheck {
         try {
             // fetcher가 최초 대상과 모든 리다이렉트 홉을 SsrfGuard로 검증한다.
             // 쿠키는 모든 홉에서 모은다. 세션 쿠키를 302 응답에 싣는 경우가 흔하다.
-            List<String> cookies = latestPerIdentity(fetcher.fetch(target.getUrl()).setCookies());
+            SafeHttpFetcher.Fetched fetched = fetcher.fetch(target.getUrl());
+            List<Integer> kept = latestIndexPerIdentity(fetched.setCookies());
+            List<String> cookies = kept.stream().map(fetched.setCookies()::get).toList();
             if (cookies.isEmpty()) {
                 outcomes.add(CheckOutcome.pass("쿠키 미설정(점검 불필요)"));
                 return outcomes;
             }
             Map<String, Long> nameCount = cookies.stream()
                     .collect(Collectors.groupingBy(CookieCheck::nameOf, Collectors.counting()));
-            for (String cookie : cookies) {
+            for (int idx : kept) {
+                String cookie = fetched.setCookies().get(idx);
+                boolean fromHttps = fetched.setCookieUrls().get(idx).regionMatches(true, 0, "https:", 0, 6);
                 String name = nameOf(cookie);
                 // 이름이 같은 쿠키가 경로나 도메인만 달리해 여럿이면 규칙 키가 겹쳐 회귀 판정이
                 // 서로의 값을 비교하게 된다. 그때만 경로와 도메인을 이름에 붙인다.
@@ -51,6 +55,10 @@ public class CookieCheck implements SecurityCheck {
                 outcomes.add(flag(label, "Secure", secure));
                 outcomes.add(flag(label, "HttpOnly", attrs.contains("httponly")));
                 outcomes.add(sameSiteOutcome(label, sameSiteValue(cookie), secure));
+                CheckOutcome prefix = prefixOutcome(label, cookie, secure, fromHttps);
+                if (prefix != null) {
+                    outcomes.add(prefix);
+                }
             }
         } catch (SsrfBlockedException e) {
             outcomes.add(CheckOutcome.fail(CheckOutcome.RULE_SSRF_BLOCKED, e.getMessage()));
@@ -142,9 +150,14 @@ public class CookieCheck implements SecurityCheck {
      * 첫 등장 순서는 유지하고 값만 마지막 것으로 둔다.
      */
     static List<String> latestPerIdentity(List<String> setCookies) {
-        Map<String, String> byIdentity = new LinkedHashMap<>();
-        for (String c : setCookies) {
-            byIdentity.put(identityOf(c), c);
+        return latestIndexPerIdentity(setCookies).stream().map(setCookies::get).toList();
+    }
+
+    /** {@link #latestPerIdentity} 와 같되 원래 목록의 위치를 돌려준다. 그 쿠키를 보낸 홉을 찾는 데 쓴다. */
+    static List<Integer> latestIndexPerIdentity(List<String> setCookies) {
+        Map<String, Integer> byIdentity = new LinkedHashMap<>();
+        for (int i = 0; i < setCookies.size(); i++) {
+            byIdentity.put(identityOf(setCookies.get(i)), i);
         }
         return new ArrayList<>(byIdentity.values());
     }
@@ -166,6 +179,50 @@ public class CookieCheck implements SecurityCheck {
             return CheckOutcome.fail(rule, "SameSite=None 인데 Secure 없음");
         }
         return CheckOutcome.pass(rule);
+    }
+
+    /**
+     * 쿠키 이름 접두사 규칙. 접두사가 없으면 null(규칙을 만들지 않는다).
+     *
+     * <p>{@code __Secure-} 는 Secure 필수, {@code __Host-} 는 Secure, {@code Path=/}, Domain 없음이
+     * 필수다(RFC 6265bis 4.1.3). 어기면 브라우저가 쿠키를 <b>저장하지 않는다.</b> 서버 쪽에서는
+     * 오류가 안 나고 로그인만 조용히 풀리거나, 접두사로 기대한 보호(하위 도메인이 덮어쓰지 못함)가
+     * 사라진 다른 이름의 쿠키로 대체된 것을 모른다. 접두사 비교는 브라우저처럼 대소문자를 가리지 않는다.
+     *
+     * <p>두 접두사 모두 https 응답이 보낸 쿠키여야 한다. 평문 http 응답이 보낸 Secure 쿠키는
+     * 브라우저가 버린다.
+     *
+     * <p>접두사가 없는 쿠키에는 규칙을 만들지 않는다. 만들면 기존 대상마다 규칙이 새로 생겨
+     * 첫 회차에 NEW 가 쏟아진다.
+     */
+    static CheckOutcome prefixOutcome(String label, String setCookie, boolean secure, boolean fromHttps) {
+        String lower = nameOf(setCookie).toLowerCase(Locale.ROOT);
+        boolean host = lower.startsWith("__host-");
+        if (!host && !lower.startsWith("__secure-")) {
+            return null;
+        }
+        String rule = "쿠키 " + label + " 접두사 규칙";
+        List<String> problems = new ArrayList<>();
+        if (!secure) {
+            problems.add("Secure 없음");
+        }
+        if (!fromHttps) {
+            problems.add("https 가 아닌 응답이 보냄");
+        }
+        if (host) {
+            String path = attributeValue(setCookie, "path");
+            if (!path.equals("/")) {
+                problems.add("Path=/ 아님(" + (path.isEmpty() ? "없음" : path) + ")");
+            }
+            if (!attributeValue(setCookie, "domain").isEmpty()) {
+                problems.add("Domain 지정됨");
+            }
+        }
+        if (problems.isEmpty()) {
+            return CheckOutcome.pass(rule);
+        }
+        return CheckOutcome.fail(rule, (host ? "__Host-" : "__Secure-")
+                + " 요건 위반, 브라우저가 저장하지 않는다: " + String.join(", ", problems));
     }
 
     private static final Set<String> VALID_SAMESITE = Set.of("strict", "lax", "none");

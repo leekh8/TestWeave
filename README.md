@@ -1,5 +1,7 @@
 # TestWeave: Web Security Regression Scanner
 
+[![Tests](https://github.com/leekh8/TestWeave/actions/workflows/test.yml/badge.svg)](https://github.com/leekh8/TestWeave/actions/workflows/test.yml)
+
 > 웹, API의 보안 설정(응답 헤더, TLS, 쿠키 플래그)을 점검하고 **직전 결과(baseline)와 비교해 "회귀"** 를 찾는 도구.
 
 ## Why
@@ -17,9 +19,10 @@ TestWeave는 대상별 점검 결과를 저장하고, 스캔할 때마다 직전
 **구현됨 (MVP):**
 - **점검 대상 관리**: `SecurityTarget`(name/url/checkTypes) 등록, 조회 (`GET/POST /api/targets`)
 - **보안 점검 모듈** (`SecurityCheck` 인터페이스. 구현체를 추가하면 새 모듈로 자동 인식)
-  - `HeaderCheck`: HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy. **헤더 존재와 값의 기준 충족까지 검증**. HSTS `max-age≥1년`(디렉티브 단위로 파싱, **https 응답에서만 인정**), X-Frame-Options ∈ {DENY,SAMEORIGIN}(값이 다른 헤더가 여럿이면 FAIL), CSP는 디렉티브와 소스 토큰으로 나눠 `'unsafe-inline'`과 와일드카드 스크립트 출처를 거부하고 **`default-src`나 `script-src`가 없으면 FAIL**(frame-ancestors만 있는 CSP는 스크립트를 막지 못한다), Referrer-Policy 유효 토큰, X-Content-Type-Options `nosniff`
-  - `CookieCheck`: `Set-Cookie`의 Secure / HttpOnly / SameSite 플래그 (속성 토큰 파싱. 값 속 문자열 오탐 방지). **`SameSite=None`이면 `Secure` 필수**로 검증. SameSite는 브라우저처럼 마지막 값을 쓰고 Strict/Lax/None 외의 값은 FAIL. **리다이렉트 홉의 쿠키도 점검**(302 응답에 세션 쿠키를 싣는 로그인 흐름). 이름이 같은 쿠키가 경로나 도메인만 달라 여럿이면 규칙명에 `(path=...)`를 붙여 회귀 키 중복 방지
+  - `HeaderCheck`: HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy. **헤더 존재와 값의 기준 충족까지 검증**. HSTS `max-age≥1년`(디렉티브 단위로 파싱, **https 응답에서만 인정**), X-Frame-Options ∈ {DENY,SAMEORIGIN}(값이 다른 헤더가 여럿이면 FAIL), CSP는 디렉티브와 소스 토큰으로 나눠 `'unsafe-inline'`과 와일드카드 스크립트 출처(`*`, `https:`, `http:`, `data:`, `https://*`)를 거부하고 **`default-src`나 `script-src`가 없으면 FAIL**(frame-ancestors만 있는 CSP는 스크립트를 막지 못한다). 같은 디렉티브에 nonce나 해시가 있으면 `'unsafe-inline'`은 브라우저가 무시하므로 FAIL로 보지 않고, 스크립트 디렉티브에 `'strict-dynamic'`이 있으면 호스트, 스킴 출처도 무시한다(CSP Level 3). 값이 빈 `'nonce-'`처럼 문법에 맞지 않는 nonce는 인정하지 않고, `script-src-elem`이 있으면 그것도 본다. CSP 헤더가 여럿이거나 쉼표로 이은 정책이 여럿이면 브라우저가 모두 적용하므로 하나라도 기준을 채우면 PASS. Referrer-Policy는 브라우저처럼 **알아듣는 마지막 토큰**을 적용 값으로 보고 `unsafe-url`이면 FAIL(헤더가 여럿이면 한 목록으로 이어 해석), X-Content-Type-Options `nosniff`
+  - `CookieCheck`: `Set-Cookie`의 Secure / HttpOnly / SameSite 플래그 (속성 토큰 파싱. 값 속 문자열 오탐 방지). **`SameSite=None`이면 `Secure` 필수**로 검증. SameSite는 브라우저처럼 마지막 값을 쓰고 Strict/Lax/None 외의 값은 FAIL. **리다이렉트 홉의 쿠키도 점검**(302 응답에 세션 쿠키를 싣는 로그인 흐름). 이름이 같은 쿠키가 경로나 도메인만 달라 여럿이면 규칙명에 `(path=...)`를 붙여 회귀 키 중복 방지. **이름 접두사 규칙**: `__Secure-`는 Secure, `__Host-`는 Secure와 `Path=/`와 Domain 없음이 필수. 어기면 브라우저가 쿠키를 저장하지 않으므로 FAIL. 그 쿠키를 보낸 홉이 https가 아니어도 FAIL(평문 응답의 Secure 쿠키는 브라우저가 버린다). 접두사가 있는 쿠키에만 규칙을 만들어 기존 대상에 NEW가 늘지 않는다
   - `TlsCheck`: HTTPS 사용 여부, **호스트네임(SAN/CN) 검증**, **협상 프로토콜 버전 검증(TLS 1.2 미만 FAIL)**, 서버 인증서 만료 임박(임계 14일을 날짜가 아니라 시각으로 비교, 규칙명 고정 → PASS→FAIL 회귀 추적). IP 리터럴 대상에는 SNI를 보내지 않음
+  - `CorsCheck`(`CORS`, 선택): 요청 `Origin`을 존재하지 않는 출처(`https://testweave-cors-probe.invalid`)와 `null`로 바꿔 두 번 보내고, 서버가 그 값을 `Access-Control-Allow-Origin`에 그대로 돌려주면서 `Access-Control-Allow-Credentials: true`도 주면 FAIL. 두 헤더 모두 브라우저처럼 정확히 한 줄이고 값이 글자 그대로 같을 때만 허용으로 본다(`TRUE`나 중복 헤더는 브라우저가 거부). 이 조합이면 다른 사이트가 로그인한 사용자의 응답을 읽을 수 있다. 자격증명 없이 돌려주기만 하는 것은 `*`와 같은 효과라 PASS로 두고 detail에 적는다. 나중에 자격증명 허용이 붙으면 PASS→FAIL 회귀로 잡힌다. GET 요청 2개만 보내고 리다이렉트는 SSRF 검증을 거친다. 판정은 최종 응답 기준이라 리다이렉트됐으면 detail에 최종 URL을 적는다. 요청에 붙일 수 있는 헤더는 `Origin` 하나로 막아 두었다(모든 홉에 같이 가므로 자격증명 헤더가 다른 출처로 새지 않게). 기본 CI 모듈 목록에는 넣지 않았다(`testweave.ci.check-types`에 `CORS`를 더해 켠다)
   - `SsrfGuard` + `SafeHttpFetcher`: fetch 전에 대상 URL을 검증해 **내부/사설/링크로컬 주소(루프백, 10/8, 172.16/12, 192.168/16, 100.64/10, IPv6 fc00::/7, 메타데이터 169.254.169.254와 fd00:ec2::254)를 차단** (스캐너 자체 SSRF 방어). IPv4를 담은 IPv6 형식(NAT64 `64:ff9b::/96`, 6to4, IPv4 호환)은 안의 IPv4로 다시 판정. 자격증명(userinfo)이 든 URL은 거부. **리다이렉트도 직접 따라가며 매 홉을 재검증**. 공개 URL이 302로 내부 주소를 가리키는 우회 차단. *남은 위험: DNS 리바인딩*
 - **API 인증(HTTP Basic)**: 대상 등록, 스캔 등 모든 엔드포인트에 인증 적용(Spring Security). 자격 미지정 시 기동 로그에 임의 비밀번호 출력(하드코딩 없음), 운영은 `SPRING_SECURITY_USER_*` 환경변수 주입. **H2 콘솔은 기본 프로파일에서 off**. `dev` 프로파일에서만 켜지며 그때도 인증 필요
 - **CSRF**: 브라우저가 보낸 쓰기 요청(`Origin` 또는 `Sec-Fetch-*` 헤더가 있는 POST 등)에 CSRF 토큰 요구. Basic 자격을 기억한 브라우저가 다른 사이트의 폼으로 스캔을 실행하는 공격 차단. curl 같은 API 클라이언트는 그 헤더를 보내지 않으므로 기존대로 사용
@@ -171,7 +174,7 @@ src/main/java/com/testweave/
   check/
     SecurityCheck.java               # 점검 모듈 인터페이스
     CheckOutcome.java                # 규칙 하나의 결과 (record)
-    HeaderCheck.java / CookieCheck.java / TlsCheck.java
+    HeaderCheck.java / CookieCheck.java / TlsCheck.java / CorsCheck.java
   scan/
     Regression.java                  # 회귀 판정 결과 (record)
     Acceptance.java                  # 위험 수용 판단 (ACTIVE/EXPIRED/REJECTED)
@@ -191,6 +194,7 @@ src/main/resources/
   templates/report.html              # 리포트 템플릿 (REGRESSION 강조)
   application-ci.properties          # ci 대상/체크 설정 + H2 파일 DB
 .github/workflows/security-scan.yml  # 매일 06:20 KST 스케줄 스캔 + 회귀 시 실패
+.github/workflows/test.yml           # push, PR 마다 Gradle 테스트 + 점검기 단위 테스트
 tools/browser-probe/probe.py         # 브라우저 점검기(파이썬). 아래 «브라우저 점검» 참고
 ```
 
